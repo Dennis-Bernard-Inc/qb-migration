@@ -8,14 +8,15 @@ from __future__ import annotations
 
 import csv
 import os
-import sys
 import xml.etree.ElementTree as ET
 from dataclasses import dataclass
 from pathlib import Path
 
 from .qbsdk import QuickBooksDesktop
 
-EXTRACT_FOLDER = "Quickbooks-Extract"
+EXTRACT_FOLDER = "exports"
+# The application folder: the directory that contains the qbmigrate package.
+APP_DIR = Path(__file__).resolve().parent.parent
 
 CUSTOMER_HEADERS = [
     "Active Status", "Customer", "Company", "Mr./Ms./...", "First Name", "M.I.", "Last Name",
@@ -57,21 +58,12 @@ ITEM_TYPES = {
 
 
 def default_extract_dir() -> Path:
-    """The user's Documents\\Quickbooks-Extract folder.
+    """The `exports` folder inside the application folder (git-ignored).
 
-    On Windows this asks the shell for the real Documents location, which
-    differs from ~/Documents when Documents is redirected to OneDrive.
+    Resolved from the code's location, so it is the same folder whichever
+    directory the command is run from.
     """
-    docs = None
-    if sys.platform == "win32":
-        try:
-            from win32com.shell import shell, shellcon  # type: ignore
-            docs = Path(shell.SHGetFolderPath(0, shellcon.CSIDL_PERSONAL, None, 0))
-        except Exception:
-            docs = None
-    if docs is None:
-        docs = Path(os.environ.get("USERPROFILE") or Path.home()) / "Documents"
-    return docs / EXTRACT_FOLDER
+    return APP_DIR / EXTRACT_FOLDER
 
 
 # --- small XML helpers ---------------------------------------------------------

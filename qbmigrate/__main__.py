@@ -11,7 +11,7 @@ from .extract import default_extract_dir
 
 
 def _file(arg: str | None, name: str) -> Path:
-    """Use the given path, or fall back to Documents\\Quickbooks-Extract\\<name>."""
+    """Use the given path, or fall back to the app's exports folder."""
     return Path(arg) if arg else default_extract_dir() / name
 
 
@@ -259,7 +259,7 @@ def main() -> int:
 
     s = sub.add_parser("extract", help="pull customers, items and invoices from QuickBooks Desktop "
                                        "(Windows, via the QuickBooks SDK) into CSV files")
-    s.add_argument("--output-dir", help="default: Documents\\Quickbooks-Extract")
+    s.add_argument("--output-dir", help="default: the exports folder in the application folder")
     s.add_argument("--company-file", help="full path to the .qbw file (default: the one open in QuickBooks)")
     s.add_argument("--invoices", choices=["all", "open", "paid"], default="all",
                    help="which invoices to extract by paid status (default: all)")
@@ -287,16 +287,16 @@ def main() -> int:
     s.set_defaults(fn=cmd_validate)
 
     s = sub.add_parser("customers", help="migrate customers and jobs")
-    s.add_argument("file", nargs="?", help="default: Documents\\Quickbooks-Extract\\customers.csv")
+    s.add_argument("file", nargs="?", help="default: exports\\customers.csv in the application folder")
     s.set_defaults(fn=cmd_customers)
 
     s = sub.add_parser("items", help="migrate products and services")
-    s.add_argument("file", nargs="?", help="default: Documents\\Quickbooks-Extract\\items.csv")
+    s.add_argument("file", nargs="?", help="default: exports\\items.csv in the application folder")
     s.add_argument("--inventory-start-date", help="YYYY-MM-DD as-of date for inventory quantities (default: today)")
     s.set_defaults(fn=cmd_items)
 
     s = sub.add_parser("invoices", help="migrate invoices (run customers and items first)")
-    s.add_argument("file", nargs="?", help="default: Documents\\Quickbooks-Extract\\invoices.csv")
+    s.add_argument("file", nargs="?", help="default: exports\\invoices.csv in the application folder")
     s.add_argument("--negate-amounts", action="store_true",
                    help="flip line amount signs (for reports that show income as negative)")
     s.add_argument("--limit", type=int, help="create at most N invoices (useful for a trial run)")

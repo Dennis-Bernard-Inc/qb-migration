@@ -25,7 +25,9 @@ The app's redirect URIs must include `http://localhost:8000/callback`.
 ## 2. Extract from QuickBooks Desktop Enterprise
 
 `extract` reads the company file through the QuickBooks SDK and writes
-`customers.csv`, `items.csv` and `invoices.csv` to **Documents\Quickbooks-Extract\**.
+`customers.csv`, `items.csv` and `invoices.csv` to the **`exports`** folder inside this
+application folder (`qb-migration\exports\`). The folder is git-ignored, so customer
+data is never committed.
 Run it on the Windows computer where QuickBooks Desktop is installed:
 
 1. Open QuickBooks Desktop and the company file.
@@ -86,7 +88,8 @@ invoices (*Detail Level = All except summary*).
 ## 3. Migrate to QuickBooks Online
 
 This step can run on any computer that has the three CSV files. The commands read from
-`Documents\Quickbooks-Extract\` unless you pass a file path.
+the `exports` folder unless you pass a file path. To migrate from another computer,
+copy the `exports` folder into that computer's copy of the application.
 
 ```bash
 python -m qbmigrate validate      # offline check of the CSV files
