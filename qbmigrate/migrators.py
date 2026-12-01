@@ -1,0 +1,408 @@
+"""Customer, Item (product/service) and Invoice migration into QuickBooks Online.
+
+Every run is idempotent: records already in the state file, or already present
+in QBO under the same name / invoice number, are not created again.
+"""
+from __future__ import annotations
+
+import re
+from datetime import date as _date
+from decimal import Decimal
+
+from .client import QBOClient, QBOError, q
+from .config import Config
+from .sources import CustomerRec, InvoiceRec, ItemRec, _norm, money
+from .state import State
+
+DUPLICATE_NAME = "6240"
+
+_EMAIL_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
+EMAIL_RE = re.compile(
+    r"^[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+(?:\.[A-Za-z0-9!#$%&'*+/=?^_`{|}~-]+)*"
+    rf"@(?:{_EMAIL_LABEL}\.)+[A-Za-z]{{2,63}}$"
+)
+
+
+def pick_email(raw: str) -> tuple[str | None, str]:
+    """Return (first valid address, note). QBD fields may hold several addresses
+    separated by ';' or ','. The note is empty when nothing was removed."""
+    raw = (raw or "").strip()
+    if not raw:
+        return None, ""
+    candidates = [c.strip().strip("<>") for c in re.split(r"[;,\s]+", raw) if c.strip()]
+    for c in candidates:
+        if len(c) <= 100 and EMAIL_RE.match(c):
+            dropped = [x for x in candidates if x != c]
+            return c, (f"other email(s) not used as primary, saved to Notes: {', '.join(dropped)}" if dropped else "")
+    return None, f"invalid email removed and saved to Notes: {raw!r}"
+
+
+def _is_email_error(e: QBOError) -> bool:
+    return any("email" in f"{x.get('Message', '')} {x.get('Detail', '')} {x.get('element', '')}".lower()
+               for x in e.errors)
+
+
+def _notes_with(notes: str, lines: list[str], limit: int = 2000) -> str:
+    """Append lines to customer notes, trimming the original text (not the
+    appended lines) if the result would exceed QBO's 2000-character limit."""
+    notes = (notes or "").strip()
+    if not lines:
+        return notes[:limit]
+    tail = "\n".join(lines)[:limit]
+    room = limit - len(tail) - 1
+    head = notes[:room].rstrip() if room > 0 else ""
+    return f"{head}\n{tail}" if head else tail
+
+
+def _trim(value: str, n: int) -> str:
+    return (value or "").strip()[:n]
+
+
+def _phone(v: str) -> dict | None:
+    return {"FreeFormNumber": _trim(v, 30)} if v else None
+
+
+def _addr(f: dict, prefix: str) -> dict | None:
+    a = {f"Line{i}": _trim(f.get(f"{prefix}{i}", ""), 500) for i in range(1, 6)}
+    a.update({
+        "City": _trim(f.get(f"{prefix}_city", ""), 255),
+        "CountrySubDivisionCode": _trim(f.get(f"{prefix}_state", ""), 255),
+        "PostalCode": _trim(f.get(f"{prefix}_zip", ""), 30),
+        "Country": _trim(f.get(f"{prefix}_country", ""), 255),
+    })
+    a = {k: v for k, v in a.items() if v}
+    return a or None
+
+
+def _clean(d: dict) -> dict:
+    return {k: v for k, v in d.items() if v not in (None, "", {})}
+
+
+class Migrator:
+    def __init__(self, client: QBOClient, cfg: Config, state: State):
+        self.c = client
+        self.cfg = cfg
+        self.s = state
+        self._terms: dict[str, str] | None = None
+        self._accounts: dict[str, dict] | None = None
+        self.counts: dict[str, int] = {}
+
+    def _count(self, result: str) -> None:
+        self.counts[result] = self.counts.get(result, 0) + 1
+
+    def _record(self, entity: str, src: str, result: str, qbo_id: str = "", msg: str = "") -> None:
+        self._count(result)
+        self.s.log(entity, src, result, qbo_id, msg)
+        if result == "failed":
+            print(f"  FAILED {entity} {src!r}: {msg}")
+
+    # --- lookups ------------------------------------------------------------
+    def term_id(self, name: str) -> str | None:
+        if not name:
+            return None
+        if self._terms is None:
+            self._terms = {t["Name"].lower(): t["Id"] for t in self.c.query("SELECT * FROM Term")}
+        return self._terms.get(name.lower())
+
+    def accounts(self) -> dict[str, dict]:
+        if self._accounts is None:
+            self._accounts = {}
+            for a in self.c.query("SELECT * FROM Account WHERE Active IN (true, false)"):
+                self._accounts.setdefault(a["Name"].lower(), a)
+                self._accounts.setdefault(a.get("FullyQualifiedName", a["Name"]).lower(), a)
+        return self._accounts
+
+    def account_ref(self, preferred: str, fallback: str, label: str) -> dict:
+        acct = self.accounts().get((preferred or "").lower()) or self.accounts().get(fallback.lower())
+        if not acct:
+            raise QBOError(400, f"No {label} account named {preferred or fallback!r} in QBO; "
+                                f"create it or set the matching QBO_*_ACCOUNT variable.")
+        return {"value": acct["Id"]}
+
+    # --- customers ------------------------------------------------------------
+    def migrate_customers(self, recs: list[CustomerRec]) -> None:
+        done = self.s["customers"]
+        existing = {}
+        for cust in self.c.query("SELECT * FROM Customer WHERE Active IN (true, false)"):
+            existing[cust.get("FullyQualifiedName", cust["DisplayName"]).lower()] = cust["Id"]
+        for rec in recs:
+            key = rec.full_name
+            if key in done:
+                self._count("already migrated")
+                continue
+            if key.lower() in existing:
+                done[key] = existing[key.lower()]
+                self._record("Customer", key, "matched existing", done[key])
+                self.s.save()
+                continue
+            parent_id = None
+            if rec.parent_full_name:
+                parent_id = done.get(rec.parent_full_name)
+                if not parent_id:
+                    self._record("Customer", key, "failed",
+                                 msg=f"parent {rec.parent_full_name!r} was not migrated")
+                    continue
+            payload, notes = self._customer_payload(rec, parent_id)
+            created, error = None, None
+            for _ in range(3):
+                try:
+                    created = self.c.create("Customer", payload)
+                    break
+                except QBOError as e:
+                    error = e
+                    if DUPLICATE_NAME in e.codes and payload["DisplayName"] == rec.parts[-1]:
+                        # DisplayName must be unique across customers, vendors and employees.
+                        alt = " - ".join(rec.parts) if parent_id else f"{rec.parts[-1]} (Customer)"
+                        payload["DisplayName"] = _trim(alt, 500)
+                        notes.append(f"DisplayName set to {payload['DisplayName']!r}")
+                    elif _is_email_error(e) and "PrimaryEmailAddr" in payload:
+                        bad = payload.pop("PrimaryEmailAddr")["Address"]
+                        payload["Notes"] = _notes_with(payload.get("Notes", ""),
+                                                       [f"Email rejected by QuickBooks Online: {bad}"])
+                        notes.append(f"email rejected by QBO, removed and saved to Notes: {bad!r}")
+                    else:
+                        break
+            if created is None:
+                self._record("Customer", key, "failed", msg=error.summary() if error else "unknown")
+                continue
+            done[key] = created["Id"]
+            if not _is_active(rec.fields):
+                self.s["deactivate"][f"Customer:{created['Id']}"] = key
+            self._record("Customer", key, "created", created["Id"], "; ".join(notes))
+            self.s.save()
+
+    def _customer_payload(self, rec: CustomerRec, parent_id: str | None) -> tuple[dict, list[str]]:
+        f = rec.fields
+        notes = f.get("notes", "")
+        if f.get("account_no"):
+            notes = (notes + f"\nQBD Account No.: {f['account_no']}").strip()
+        email, email_note = pick_email(f.get("email", ""))
+        report_notes = [email_note] if email_note else []
+        raw_email = (f.get("email", "") or "").strip()
+        parts = [c.strip("<>") for c in re.split(r"[;,\s]+", raw_email) if c.strip("<>")]
+        extra = [c for c in parts if c != email and EMAIL_RE.match(c)]
+        email_lines = []
+        if extra:
+            email_lines.append("Other emails: " + ", ".join(extra))
+        if raw_email and (email is None or any(not EMAIL_RE.match(c) for c in parts)):
+            # Keep the original field verbatim so nothing is lost.
+            email_lines.append(f"Invalid email from QuickBooks Desktop: {raw_email}")
+        notes = _notes_with(notes, email_lines)
+        payload = _clean({
+            "DisplayName": _trim(rec.parts[-1], 500),
+            "CompanyName": _trim(f.get("company", ""), 100),
+            "Title": _trim(f.get("title", ""), 16),
+            "GivenName": _trim(f.get("first", ""), 100),
+            "MiddleName": _trim(f.get("middle", ""), 100),
+            "FamilyName": _trim(f.get("last", ""), 100),
+            "PrimaryPhone": _phone(f.get("phone", "")),
+            "AlternatePhone": _phone(f.get("alt_phone", "")),
+            "Mobile": _phone(f.get("mobile", "")),
+            "Fax": _phone(f.get("fax", "")),
+            "PrimaryEmailAddr": {"Address": email} if email else None,
+            "WebAddr": {"URI": f["website"]} if f.get("website") else None,
+            "BillAddr": _addr(f, "bill"),
+            "ShipAddr": _addr(f, "ship"),
+            "Notes": notes,
+            "ResaleNum": _trim(f.get("resale", ""), 16),
+        })
+        term = self.term_id(f.get("terms", ""))
+        if term:
+            payload["SalesTermRef"] = {"value": term}
+        if parent_id:
+            payload["Job"] = True
+            payload["ParentRef"] = {"value": parent_id}
+        return payload, report_notes
+
+    # --- items ----------------------------------------------------------------
+    def qbo_item_name(self, full_name: str) -> str:
+        name = self.cfg.item_name_separator.join(p.strip() for p in full_name.split(":"))
+        return re.sub(r"[\t\r\n:]", " ", name)[:100]
+
+    def migrate_items(self, recs: list[ItemRec], inventory_start: str | None = None) -> None:
+        done, skipped = self.s["items"], self.s["items_skipped"]
+        existing = {i["Name"].lower(): i["Id"]
+                    for i in self.c.query("SELECT * FROM Item WHERE Active IN (true, false)")}
+        start = inventory_start or _date.today().isoformat()
+        for rec in recs:
+            key = rec.full_name
+            if key in done or key in skipped:
+                self._count("already migrated" if key in done else "skipped")
+                continue
+            if rec.qbo_type is None:
+                skipped[key] = rec.qbd_type
+                self._record("Item", key, "skipped", msg=f"QBD type {rec.qbd_type!r} is not migrated")
+                continue
+            name = self.qbo_item_name(key)
+            if name.lower() in existing:
+                done[key] = existing[name.lower()]
+                self._record("Item", key, "matched existing", done[key])
+                self.s.save()
+                continue
+            try:
+                payload = self._item_payload(rec, name, start)
+                created = self.c.create("Item", payload)
+            except QBOError as e:
+                self._record("Item", key, "failed", msg=e.summary())
+                continue
+            done[key] = created["Id"]
+            if not _is_active(rec.fields):
+                self.s["deactivate"][f"Item:{created['Id']}"] = key
+            self._record("Item", key, "created", created["Id"],
+                         "" if name == key else f"name set to {name!r}")
+            self.s.save()
+
+    def _item_payload(self, rec: ItemRec, name: str, start: str) -> dict:
+        f = rec.fields
+        price_raw = f.get("price", "")
+        price = None if price_raw.strip().endswith("%") else money(price_raw)
+        payload = _clean({
+            "Name": name,
+            "Type": rec.qbo_type,
+            "Description": _trim(f.get("description", ""), 4000),
+            "PurchaseDesc": _trim(f.get("purchase_description", ""), 1000),
+            "UnitPrice": float(price) if price is not None else None,
+            "PurchaseCost": float(money(f.get("cost", "")) or 0) or None,
+            "Sku": _trim(f.get("sku", ""), 100),
+            "IncomeAccountRef": self.account_ref(f.get("account", ""), self.cfg.income_account,
+                                                 "income"),
+        })
+        tax = _norm(f.get("tax_code", ""))
+        if tax in ("tax", "non"):
+            payload["Taxable"] = tax == "tax"
+        if rec.qbo_type == "Inventory":
+            qty = money(f.get("qty", "")) or Decimal(0)
+            payload.update({
+                "TrackQtyOnHand": True,
+                "QtyOnHand": float(max(qty, Decimal(0))),
+                "InvStartDate": start,
+                "AssetAccountRef": self.account_ref(f.get("asset_account", ""),
+                                                    self.cfg.asset_account, "inventory asset"),
+                "ExpenseAccountRef": self.account_ref(f.get("cogs_account", ""),
+                                                      self.cfg.expense_account, "COGS"),
+            })
+        elif rec.qbo_type == "NonInventory" and f.get("cogs_account"):
+            payload["ExpenseAccountRef"] = self.account_ref(f["cogs_account"],
+                                                            self.cfg.expense_account, "expense")
+        return payload
+
+    # --- invoices -------------------------------------------------------------
+    def migrate_invoices(self, recs: list[InvoiceRec], limit: int | None = None) -> None:
+        done = self.s["invoices"]
+        customers, items, skipped_items = self.s["customers"], self.s["items"], self.s["items_skipped"]
+        prefs = self.c.preferences()
+        custom_numbers = bool(prefs.get("SalesFormsPrefs", {}).get("CustomTxnNumbers"))
+        if not custom_numbers:
+            print("  NOTE: 'Custom transaction numbers' is off in QBO, so QBO will assign its own "
+                  "invoice numbers. The QBD number is kept in the invoice's private note. Turn it "
+                  "on (Settings > Account and settings > Sales) to keep the original numbers.")
+        existing: dict[str, str] = {}
+        if custom_numbers:
+            for inv in self.c.query("SELECT * FROM Invoice"):
+                if inv.get("DocNumber"):
+                    existing[f"{inv['DocNumber']}|{inv['CustomerRef']['value']}"] = inv["Id"]
+        item_ids = {k.lower(): v for k, v in items.items()}
+
+        created_n = 0
+        for rec in recs:
+            if limit is not None and created_n >= limit:
+                break
+            key = rec.key
+            if key in done:
+                self._count("already migrated")
+                continue
+            cust_id = customers.get(rec.customer)
+            if not cust_id:
+                self._record("Invoice", key, "failed",
+                             msg=f"customer {rec.customer!r} was not migrated")
+                continue
+            if f"{rec.num}|{cust_id}" in existing:
+                done[key] = existing[f"{rec.num}|{cust_id}"]
+                self._record("Invoice", key, "matched existing", done[key])
+                self.s.save()
+                continue
+            lines, notes, missing = [], [], []
+            for ln in rec.lines:
+                if ln.item in skipped_items:
+                    notes.append(f"dropped {skipped_items[ln.item]} line {ln.item!r} ({ln.amount})")
+                    continue
+                item_id = item_ids.get(ln.item.lower())
+                if not item_id:
+                    missing.append(ln.item)
+                    continue
+                detail: dict = {"ItemRef": {"value": item_id}}
+                if ln.qty is not None and ln.rate is not None and ln.qty != 0 and \
+                        (ln.qty * ln.rate).quantize(Decimal("0.01")) == ln.amount:
+                    detail["Qty"] = float(ln.qty)
+                    detail["UnitPrice"] = float(ln.rate)
+                tax = _norm(ln.tax_code)
+                if tax in ("tax", "non"):
+                    detail["TaxCodeRef"] = {"value": tax.upper()}
+                lines.append(_clean({
+                    "Amount": float(ln.amount),
+                    "DetailType": "SalesItemLineDetail",
+                    "Description": _trim(ln.description, 4000),
+                    "SalesItemLineDetail": detail,
+                }))
+            if missing:
+                self._record("Invoice", key, "failed",
+                             msg="items not migrated: " + ", ".join(sorted(set(missing))))
+                continue
+            if not lines:
+                self._record("Invoice", key, "skipped", msg="no migratable lines; " + "; ".join(notes))
+                continue
+            private = [f"Migrated from QuickBooks Desktop invoice #{rec.num}"]
+            if rec.po:
+                private.append(f"P.O. #{rec.po}")
+            if rec.memo:
+                private.append(rec.memo)
+            payload = _clean({
+                "CustomerRef": {"value": cust_id},
+                "Line": lines,
+                "TxnDate": rec.date,
+                "DueDate": rec.due_date,
+                "ShipDate": rec.ship_date,
+                "DocNumber": _trim(rec.num, 21) if custom_numbers else None,
+                "PrivateNote": _trim(" | ".join(private), 4000),
+            })
+            term = self.term_id(rec.terms)
+            if term:
+                payload["SalesTermRef"] = {"value": term}
+            try:
+                created = self.c.create("Invoice", payload)
+            except QBOError as e:
+                self._record("Invoice", key, "failed", msg=e.summary())
+                continue
+            done[key] = created["Id"]
+            created_n += 1
+            msg = "; ".join(notes)
+            if Decimal(str(created.get("TotalAmt", 0))) != rec.total:
+                msg = (msg + f"; QBO total {created.get('TotalAmt')} vs QBD lines {rec.total}").strip("; ")
+            self._record("Invoice", key, "created", created["Id"], msg)
+            self.s.save()
+
+    # --- finalize ---------------------------------------------------------------
+    def deactivate_inactive(self) -> None:
+        """Mark records that were inactive in QBD as inactive in QBO.
+
+        Run after invoices, because QBO rejects transactions that reference
+        inactive customers or items.
+        """
+        pending = self.s["deactivate"]
+        for ref, src in list(pending.items()):
+            entity, qbo_id = ref.split(":", 1)
+            try:
+                obj = self.c.read(entity, qbo_id)
+                self.c.sparse_update(entity, {"Id": qbo_id, "SyncToken": obj["SyncToken"],
+                                              "Active": False,
+                                              **({"Name": obj["Name"]} if entity == "Item" else {})})
+            except QBOError as e:
+                self._record(entity, src, "failed", qbo_id, f"deactivate: {e.summary()}")
+                continue
+            del pending[ref]
+            self._record(entity, src, "deactivated", qbo_id)
+            self.s.save()
+
+
+def _is_active(fields: dict) -> bool:
+    return _norm(fields.get("active", "")) not in ("inactive", "no", "false", "0", "n")

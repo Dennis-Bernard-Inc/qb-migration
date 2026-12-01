@@ -1,0 +1,5 @@
+,Type,Date,Num,Name,Memo,Item,Item Description,Qty,Sales Price,Amount,Due Date,Terms,Sales Tax Code
+,Invoice,11/01/2026,1001,Acme Corp,October work,Consulting,Consulting - October,10,150.00,"1,500.00",12/01/2026,Net 30,Non
+,Invoice,11/01/2026,1001,Acme Corp,October work,Hardware:Widget,Standard widget,-5,12.00,60.00,12/01/2026,Net 30,Tax
+,Invoice,11/01/2026,1001,Acme Corp,October work,State Sales Tax,IL state tax,,6.25%,3.75,12/01/2026,Net 30,
+,Invoice,11/05/2026,1002,Acme Corp:Warehouse Remodel,,Shipping Supplies,Boxes,3,5.00,15.00,11/05/2026,Due on receipt,Tax

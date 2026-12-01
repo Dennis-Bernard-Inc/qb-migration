@@ -1,0 +1,6 @@
+,Active Status,Type,Item,Description,Sales Tax Code,Account,COGS Account,Asset Account,Purchase Description,Quantity On Hand,Cost,Price
+,Active,Service,Consulting,Hourly consulting,Non,Services,,,,0,0.00,150.00
+,Active,Inventory Part,Hardware:Widget,Standard widget,Tax,Sales of Product Income,Cost of Goods Sold,Inventory Asset,Widget from supplier,40,6.50,12.00
+,Active,Non-inventory Part,Shipping Supplies,Boxes and tape,Tax,Sales of Product Income,,,,0,0.00,5.00
+,Active,Sales Tax Item,State Sales Tax,IL state tax,,,,,,,,6.25%
+,Active,Subtotal,Subtotal,,,,,,,,,

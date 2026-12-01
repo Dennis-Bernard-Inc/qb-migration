@@ -1,0 +1,4 @@
+,Active Status,Customer,Balance,Company,Mr./Ms./...,First Name,M.I.,Last Name,Main Phone,Main Email,Bill to 1,Bill to 2,Bill to 3,Terms,Note
+,Active,Acme Corp,"1,250.00",Acme Corporation,Ms.,Jane,Q,Doe,555-0100,ap@acme.example,Acme Corporation,100 Main St,"Springfield, IL 62701",Net 30,Key account
+,Active,Acme Corp:Warehouse Remodel,0.00,Acme Corporation,,,,,,,,,,Net 30,
+,Inactive,Bob's Diner,0.00,,Mr.,Bob,,Smith,555-0199,bob@diner.example,123 Elm St,,,Due on receipt,

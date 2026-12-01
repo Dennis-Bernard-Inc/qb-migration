@@ -1,0 +1,7 @@
+.env
+.qbo_tokens.json
+*.tmp
+migration_state/
+exports/
+__pycache__/
+.venv/
