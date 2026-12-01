@@ -37,10 +37,16 @@ Run it on the Windows computer where QuickBooks Desktop is installed:
 3. Run:
 
 ```bash
-python -m qbmigrate extract                    # everything
+python -m qbmigrate extract                    # everything (the default)
 python -m qbmigrate extract --invoices open    # only unpaid invoices (see "Known limits")
-python -m qbmigrate extract --from-date 2025-01-01 --to-date 2026-11-30
+python -m qbmigrate extract --from-date 01/01/2025 --to-date 11/30/2026
+python -m qbmigrate extract --from-date 2025-01-01                    # 2025 through today
 ```
+
+**Date range:** by default every invoice is extracted. `--from-date` and `--to-date`
+limit invoices by invoice date, inclusive. Use either one or both, written as
+`YYYY-MM-DD` or `MM/DD/YYYY`. Customers and items are always extracted in full,
+because invoices in the range can refer to customers and items created earlier.
 
 Other options: `--output-dir`, `--company-file "C:\path\Company.qbw"` (default: the file
 open in QuickBooks), and `--qbxml-version` (default: the newest version your QuickBooks

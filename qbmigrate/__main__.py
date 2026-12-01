@@ -24,11 +24,14 @@ def _load_invoices(path: Path, negate: bool):
 
 
 def _iso_date(value: str) -> str:
-    from datetime import date
-    try:
-        return date.fromisoformat(value).isoformat()
-    except ValueError:
-        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}")
+    """Accept YYYY-MM-DD or MM/DD/YYYY; return YYYY-MM-DD (what qbXML expects)."""
+    from datetime import datetime
+    for fmt in ("%Y-%m-%d", "%m/%d/%Y"):
+        try:
+            return datetime.strptime(value.strip(), fmt).date().isoformat()
+        except ValueError:
+            continue
+    raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD or MM/DD/YYYY, got {value!r}")
 
 
 def cmd_extract(args) -> int:
@@ -39,6 +42,14 @@ def cmd_extract(args) -> int:
     out = Path(args.output_dir) if args.output_dir else default_extract_dir()
     mode = {"any": OPEN_DO_NOT_CARE, "single": OPEN_SINGLE_USER, "multi": OPEN_MULTI_USER}[args.mode]
     paid = {"all": "All", "open": "NotPaidOnly", "paid": "PaidOnly"}[args.invoices]
+    if args.from_date and args.to_date and args.from_date > args.to_date:
+        print(f"--from-date {args.from_date} is after --to-date {args.to_date}.")
+        return 2
+    if args.from_date or args.to_date:
+        span = f"{args.from_date or 'the beginning'} through {args.to_date or 'today'}"
+    else:
+        span = "all dates"
+    print(f"Invoices: {args.invoices}, {span}. Customers and items: all.")
     print(f"Connecting to QuickBooks Desktop ({args.company_file or 'the company file open now'})...")
     try:
         with QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version) as qb:
@@ -215,8 +226,11 @@ def main() -> int:
     s.add_argument("--company-file", help="full path to the .qbw file (default: the one open in QuickBooks)")
     s.add_argument("--invoices", choices=["all", "open", "paid"], default="all",
                    help="which invoices to extract by paid status (default: all)")
-    s.add_argument("--from-date", type=_iso_date, help="earliest invoice date, YYYY-MM-DD")
-    s.add_argument("--to-date", type=_iso_date, help="latest invoice date, YYYY-MM-DD")
+    s.add_argument("--from-date", type=_iso_date,
+                   help="only invoices dated on/after this date (YYYY-MM-DD or MM/DD/YYYY); "
+                        "default: no start limit")
+    s.add_argument("--to-date", type=_iso_date,
+                   help="only invoices dated on/before this date; default: no end limit")
     s.add_argument("--mode", choices=["any", "single", "multi"], default="any",
                    help="company file open mode (default: whatever is already open)")
     s.add_argument("--qbxml-version", help="force a qbXML version, e.g. 13.0 (default: newest supported)")
