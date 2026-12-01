@@ -51,12 +51,22 @@ def cmd_extract(args) -> int:
         span = "all dates"
     print(f"Invoices: {args.invoices}, {span}. Customers and items: all.")
     print(f"Connecting to QuickBooks Desktop ({args.company_file or 'the company file open now'})...")
+    qb = QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version)
     try:
-        with QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version) as qb:
+        with qb:
             print(f"  connected (qbXML {qb.version})")
             res = extract(qb, out, args.from_date, args.to_date, paid, progress=lambda m: print("  " + m))
     except SDKError as e:
         print(f"QuickBooks Desktop error: {e}")
+        if qb.last_request:
+            # The request holds only query settings (dates, filters), no company data.
+            out.mkdir(parents=True, exist_ok=True)
+            dump = out / "failed_request.xml"
+            dump.write_text(qb.last_request, encoding="utf-8")
+            print(f"  The {qb.last_request_name} request that failed was saved to {dump}")
+        if e.parse_error and not args.qbxml_version:
+            print("  Try again with an older qbXML version, e.g.:  "
+                  "python -m qbmigrate extract --qbxml-version 13.0")
         return 1
     print(f"Wrote to {out}:")
     print(f"  customers.csv  {res.customers} customers and jobs")

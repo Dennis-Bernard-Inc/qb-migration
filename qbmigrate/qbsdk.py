@@ -17,10 +17,23 @@ OPEN_SINGLE_USER, OPEN_MULTI_USER, OPEN_DO_NOT_CARE = 0, 1, 2
 LOCAL_QBD = 1  # OpenConnection2 connection type
 
 PREFERRED_VERSIONS = ["16.0", "15.0", "14.0", "13.0", "12.0", "11.0", "10.0", "8.0"]
+# Versions to try for the HostQuery fallback, newest first.
+PROBE_VERSIONS = ["13.0", "12.0", "11.0", "10.0", "8.0", "6.0", "4.0", "2.0", "1.0"]
+PARSE_ERROR = -2147220480  # 0x80040400: QuickBooks could not parse the request XML
 
 
 class SDKError(Exception):
-    pass
+    parse_error = False
+
+
+def _version_of(xml: str) -> str:
+    start = xml.find('qbxml version="')
+    return xml[start + 15: xml.find('"', start + 15)] if start >= 0 else "?"
+
+
+def _is_parse_error(e: Exception) -> bool:
+    text = " ".join(str(a) for a in getattr(e, "args", []))
+    return str(PARSE_ERROR) in text or "error when parsing" in text.lower()
 
 
 def _envelope(version: str, body: str) -> str:
@@ -44,6 +57,8 @@ class QuickBooksDesktop:
         self._factory = processor_factory or _com_processor
         self.rp = None
         self.ticket = None
+        self.last_request = ""        # most recent qbXML sent, for diagnostics
+        self.last_request_name = ""
 
     def __enter__(self) -> "QuickBooksDesktop":
         self.rp = self._factory()
@@ -74,20 +89,51 @@ class QuickBooksDesktop:
             self.rp, self.ticket = None, None
 
     def _negotiate_version(self) -> str:
-        resp = self._send(_envelope("1.0", "<HostQueryRq/>"))
-        supported = {v.text.strip() for v in resp.iter("SupportedQBXMLVersion") if v.text}
+        supported = self._supported_versions()
         for v in PREFERRED_VERSIONS:
             if v in supported:
                 return v
         raise SDKError(f"This QuickBooks only supports qbXML {sorted(supported)}; "
                        "version 8.0 or newer is required.")
 
-    def _send(self, xml: str) -> ET.Element:
+    def _supported_versions(self) -> set[str]:
+        # 1) Ask the request processor directly; no XML involved.
+        try:
+            found = self.rp.QBXMLVersionsForSession(self.ticket)
+            versions = {str(v).strip() for v in (found or []) if str(v).strip()}
+            if versions:
+                return versions
+        except Exception:
+            pass
+        # 2) Fall back to a HostQuery, stepping down until QuickBooks accepts the version.
+        last: SDKError | None = None
+        for v in PROBE_VERSIONS:
+            try:
+                resp = self._send(_envelope(v, '<HostQueryRq requestID="0"/>'), "HostQuery")
+            except SDKError as e:
+                last = e
+                if e.parse_error:
+                    continue
+                raise
+            versions = {x.text.strip() for x in resp.iter("SupportedQBXMLVersion") if x.text}
+            if versions:
+                return versions
+        raise SDKError("Could not determine which qbXML versions this QuickBooks supports. "
+                       "Re-run with --qbxml-version 13.0 (or the version from the QuickBooks "
+                       f"SDK documentation for your release). Last error: {last}")
+
+    def _send(self, xml: str, name: str) -> ET.Element:
+        self.last_request, self.last_request_name = xml, name
         try:
             raw = self.rp.ProcessRequest(self.ticket, xml)
         except Exception as e:
-            raise SDKError(_explain(e)) from e
-        return ET.fromstring(raw)
+            err = SDKError(f"{name} request (qbXML {_version_of(xml)}): {_explain(e)}")
+            err.parse_error = _is_parse_error(e)
+            raise err from e
+        try:
+            return ET.fromstring(raw)
+        except ET.ParseError as e:
+            raise SDKError(f"{name}: QuickBooks returned a response that isn't valid XML ({e})") from e
 
     def query(self, request: str, body: str = "", page_size: int = 500) -> Iterator[ET.Element]:
         """Yield every *Ret element for a query, paging with qbXML iterators.
@@ -99,7 +145,7 @@ class QuickBooksDesktop:
             xml = _envelope(self.version, f'<{request}Rq requestID="1" {iterator_attr}>'
                                           f'<MaxReturned>{page_size}</MaxReturned>{body}'
                                           f'</{request}Rq>')
-            rs = self._send(xml).find(f".//{request}Rs")
+            rs = self._send(xml, request).find(f".//{request}Rs")
             if rs is None:
                 raise SDKError(f"No {request}Rs in QuickBooks response")
             code = rs.get("statusCode", "0")
@@ -131,6 +177,10 @@ def _com_processor():
 def _explain(e: Exception) -> str:
     text = " ".join(str(a) for a in getattr(e, "args", [])) or str(e)
     low = text.lower()
+    if _is_parse_error(e):
+        return ("QuickBooks could not parse the request. This usually means the qbXML version "
+                "or an element in the request isn't supported by this QuickBooks release. "
+                "(" + text + ")")
     if "class not registered" in low or "invalid class string" in low:
         return ("The QuickBooks SDK request processor isn't available to this Python. QuickBooks "
                 "Desktop's SDK component is 32-bit on many versions; install 32-bit Python, or "

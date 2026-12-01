@@ -228,12 +228,16 @@ class ExtractResult:
 def _write(path: Path, headers: list[str], rows) -> int:
     tmp = path.with_suffix(".csv.tmp")
     n = 0
-    with tmp.open("w", newline="", encoding="utf-8-sig") as fh:
-        w = csv.DictWriter(fh, fieldnames=headers, extrasaction="ignore")
-        w.writeheader()
-        for r in rows:
-            w.writerow(r)
-            n += 1
+    try:
+        with tmp.open("w", newline="", encoding="utf-8-sig") as fh:
+            w = csv.DictWriter(fh, fieldnames=headers, extrasaction="ignore")
+            w.writeheader()
+            for r in rows:
+                w.writerow(r)
+                n += 1
+    except BaseException:
+        tmp.unlink(missing_ok=True)   # don't leave a half-written file behind
+        raise
     os.replace(tmp, path)
     return n
 
