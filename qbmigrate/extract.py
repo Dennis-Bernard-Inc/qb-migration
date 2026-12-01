@@ -25,13 +25,13 @@ CUSTOMER_HEADERS = [
     "Ship to 1", "Ship to 2", "Ship to 3", "Ship to 4", "Ship to 5",
     "Ship to City", "Ship to State", "Ship to Zip", "Ship to Country",
     "Terms", "Sales Tax Code", "Resale Num", "Account No.", "Customer Type", "Note",
-    "Balance", "Balance Total", "QBD ListID",
+    "Balance", "Balance Total", "Date Created", "Last Modified", "QBD ListID",
 ]
 
 ITEM_HEADERS = [
     "Active Status", "Type", "Item", "Description", "Sales Tax Code", "Account",
     "COGS Account", "Asset Account", "Purchase Description", "Quantity On Hand", "Cost",
-    "Price", "MPN", "QBD ListID",
+    "Price", "MPN", "Date Created", "Last Modified", "QBD ListID",
 ]
 
 INVOICE_HEADERS = [
@@ -86,6 +86,15 @@ def ref(el: ET.Element | None, name: str) -> str:
     return t(el, f"{name}/FullName")
 
 
+def stamp(el: ET.Element, path: str) -> str:
+    """QuickBooks timestamps look like 2015-12-15T14:29:22-08:00. Write them as
+    2015-12-15 14:29:22 (QuickBooks' local time) so Excel can sort them."""
+    value = t(el, path)
+    if len(value) >= 19 and value[10] == "T":
+        return value[:10] + " " + value[11:19]
+    return value
+
+
 def active(el: ET.Element) -> str:
     return "Inactive" if t(el, "IsActive").lower() == "false" else "Active"
 
@@ -123,6 +132,8 @@ def customer_row(c: ET.Element) -> dict:
         "Note": t(c, "Notes"),
         "Balance": t(c, "Balance"),
         "Balance Total": t(c, "TotalBalance"),
+        "Date Created": stamp(c, "TimeCreated"),
+        "Last Modified": stamp(c, "TimeModified"),
         "QBD ListID": t(c, "ListID"),
     }
     row.update(addr(c.find("BillAddress"), "Bill to"))
@@ -139,6 +150,8 @@ def item_row(i: ET.Element) -> dict:
         "Item": t(i, "FullName") or t(i, "Name"),
         "Sales Tax Code": ref(i, "SalesTaxCodeRef"),
         "MPN": t(i, "ManufacturerPartNumber"),
+        "Date Created": stamp(i, "TimeCreated"),
+        "Last Modified": stamp(i, "TimeModified"),
         "QBD ListID": t(i, "ListID"),
     }
     if sap is not None:          # service / non-inventory / other charge used for both
