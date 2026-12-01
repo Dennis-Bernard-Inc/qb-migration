@@ -71,11 +71,7 @@ What's extracted:
 
 * **Customers and jobs**, active and inactive, as `Customer:Job` full names, with
   contacts, addresses, terms, notes and balances.
-* **Items that have a manufacturer's part number (MPN) only**, with accounts, prices,
-  costs and quantity on hand. QuickBooks only stores an MPN on inventory, inventory
-  assembly and non-inventory items, so services, other charges, discounts, groups and
-  sales tax items are never extracted. Invoices that use a left-out item will fail to
-  migrate; `extract` warns with a count and `validate` lists them.
+* **Items** of every type, with accounts, prices, costs and quantity on hand.
 * **Invoices** with their lines. Group items are expanded into their member lines,
   and description-only lines are left out. Each row carries QuickBooks' transaction ID,
   so invoices without an invoice number still migrate (QBO assigns the number).
