@@ -256,6 +256,7 @@ class ExtractResult:
     invalid_chars_removed: int = 0
     invoices_missing_customer: int = 0
     invoices_missing_item: int = 0
+    items_without_mpn: int = 0
 
 
 def _write(path: Path, headers: list[str], rows) -> int:
@@ -310,11 +311,20 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
             yield row
     res.customers = _write(out_dir / "customers.csv", CUSTOMER_HEADERS, customer_rows())
 
-    progress(f"Reading items ({items.describe('created')})...")
+    progress(f"Reading items with an MPN ({items.describe('created')})...")
+
+    def keep_item(e: ET.Element) -> bool:
+        # Only items that have a manufacturer's part number (MPN) are extracted.
+        # QuickBooks only stores an MPN on inventory, assembly and non-inventory items.
+        if not (e.tag.startswith("Item") and e.tag.endswith("Ret")):
+            return False
+        if not t(e, "ManufacturerPartNumber"):
+            res.items_without_mpn += 1
+            return False
+        return True
 
     def item_rows():
-        for i in _list_records(qb, "ItemQuery",
-                               lambda e: e.tag.startswith("Item") and e.tag.endswith("Ret"), items):
+        for i in _list_records(qb, "ItemQuery", keep_item, items):
             row = item_row(i)
             item_names.add(row["Item"])
             yield row
@@ -328,7 +338,7 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
         body += f"<ToTxnDate>{invoices.to_date}</ToTxnDate>" if invoices.to_date else ""
         body += "</TxnDateRangeFilter>"
     body += f"<PaidStatus>{paid_status}</PaidStatus><IncludeLineItems>true</IncludeLineItems>"
-    check_refs = customers.active or items.active
+    check_refs = True  # items are always filtered (MPN rule), so always check references
 
     def invoice_csv_rows():
         page = min(200, invoices.limit) if invoices.limit else 200
@@ -344,7 +354,7 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
             if check_refs:
                 if customers.active and ref(inv, "CustomerRef") not in customer_names:
                     res.invoices_missing_customer += 1
-                if items.active and any(x["Item"] not in item_names for x in r):
+                if any(x["Item"] not in item_names for x in r):
                     res.invoices_missing_item += 1
             res.invoice_lines += len(r)
             yield from r

@@ -62,7 +62,7 @@ def cmd_extract(args) -> int:
         filters[name] = Filter(start, end, limit)
     print("Extracting:")
     print(f"  customers: {filters['customers'].describe('created')}")
-    print(f"  items:     {filters['items'].describe('created')}")
+    print(f"  items:     with an MPN only, {filters['items'].describe('created')}")
     print(f"  invoices:  {args.invoices}, {filters['invoices'].describe('dated')}")
     print(f"Connecting to QuickBooks Desktop ({args.company_file or 'the company file open now'})...")
     qb = QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version)
@@ -85,7 +85,8 @@ def cmd_extract(args) -> int:
         return 1
     print(f"Wrote to {out}:")
     print(f"  customers.csv  {res.customers} customers and jobs")
-    print(f"  items.csv      {res.items} items")
+    print(f"  items.csv      {res.items} items with an MPN "
+          f"({res.items_without_mpn} without an MPN left out)")
     print(f"  invoices.csv   {res.invoices} invoices, {res.invoice_lines} lines")
     if res.invoices_without_number:
         print(f"  note: {res.invoices_without_number} invoice(s) have no invoice number in QBD; "
@@ -101,8 +102,8 @@ def cmd_extract(args) -> int:
     if res.invoices_missing_item:
         gaps.append(f"{res.invoices_missing_item} invoice(s) use items")
     if gaps:
-        print(f"  WARNING: {' and '.join(gaps)} left out by your customer/item filters; those "
-              "invoices will fail to migrate. Widen the customer/item filters, or run "
+        print(f"  WARNING: {' and '.join(gaps)} that were not extracted (filtered out, or items "
+              "without an MPN); those invoices will fail to migrate. Run "
               "`python -m qbmigrate validate` to list them.")
     print("Next: python -m qbmigrate validate")
     return 0
