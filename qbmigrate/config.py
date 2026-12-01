@@ -69,11 +69,13 @@ class Config:
             item_name_separator=os.environ.get("QBO_ITEM_NAME_SEPARATOR", " - "),
         )
         if require_credentials:
+            # Empty, or still the "<YOUR ... HERE>" placeholder from .env.example.
             missing = [n for n, v in (("QBO_CLIENT_ID", cfg.client_id),
-                                      ("QBO_CLIENT_SECRET", cfg.client_secret)) if not v]
+                                      ("QBO_CLIENT_SECRET", cfg.client_secret))
+                       if not v.strip() or (v.strip().startswith("<") and v.strip().endswith(">"))]
             if missing:
                 raise SystemExit(
                     "Missing " + ", ".join(missing) + ". Set them in your environment or .env "
-                    "(the client secret is on the app's Keys page in the Intuit Developer Portal)."
+                    "(both are on the app's Keys page in the Intuit Developer Portal)."
                 )
         return cfg

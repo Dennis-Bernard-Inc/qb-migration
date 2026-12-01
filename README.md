@@ -15,7 +15,7 @@ On Windows (the computer with QuickBooks Desktop, if you'll use `extract`):
 py -m venv .venv
 .venv\Scripts\activate
 pip install -r requirements.txt
-copy .env.example .env     # then paste the client secret from the app's Keys page
+copy .env.example .env     # then fill in the client ID and secret from the app's Keys page
 ```
 
 On macOS/Linux, use `python3 -m venv .venv && . .venv/bin/activate` and `cp`.
