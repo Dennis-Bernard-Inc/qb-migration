@@ -6,6 +6,7 @@ It needs the `pywin32` package, and the QuickBooks SDK request processor
 """
 from __future__ import annotations
 
+import re
 import sys
 import xml.etree.ElementTree as ET
 from typing import Callable, Iterator
@@ -23,7 +24,47 @@ PARSE_ERROR = -2147220480  # 0x80040400: QuickBooks could not parse the request 
 
 
 class SDKError(Exception):
-    parse_error = False
+    parse_error = False       # QuickBooks could not parse our request
+    request_rejected = False  # QuickBooks refused the request (vs. a problem with its reply)
+
+
+# XML 1.0 allows tab, LF, CR and most printable characters. QuickBooks data can
+# contain other control characters (often pasted in from Excel or email), which
+# QuickBooks sends as character references such as &#11; that no XML parser accepts.
+_CHAR_REF = re.compile(r"&#(x[0-9A-Fa-f]+|[0-9]+);")
+_RAW_BAD = re.compile("[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff\ufffe\uffff]")
+_AS_SPACE = {0x0B, 0x0C}  # vertical tab / form feed: used as line breaks, keep words apart
+
+
+def _xml_char_ok(cp: int) -> bool:
+    return (cp in (0x9, 0xA, 0xD) or 0x20 <= cp <= 0xD7FF or 0xE000 <= cp <= 0xFFFD
+            or 0x10000 <= cp <= 0x10FFFF)
+
+
+def clean_xml(raw: str) -> tuple[str, int]:
+    """Remove characters that are illegal in XML 1.0. Returns (text, number removed)."""
+    count = 0
+
+    def ref(m: re.Match) -> str:
+        nonlocal count
+        token = m.group(1)
+        try:
+            cp = int(token[1:], 16) if token[0] in "xX" else int(token)
+        except ValueError:
+            cp = -1
+        if _xml_char_ok(cp):
+            return m.group(0)
+        count += 1
+        return " " if cp in _AS_SPACE else ""
+
+    def raw_char(m: re.Match) -> str:
+        nonlocal count
+        count += 1
+        return " " if ord(m.group(0)) in _AS_SPACE else ""
+
+    text = _CHAR_REF.sub(ref, raw)
+    text = _RAW_BAD.sub(raw_char, text)
+    return text, count
 
 
 def _version_of(xml: str) -> str:
@@ -59,6 +100,7 @@ class QuickBooksDesktop:
         self.ticket = None
         self.last_request = ""        # most recent qbXML sent, for diagnostics
         self.last_request_name = ""
+        self.invalid_chars_removed = 0
 
     def __enter__(self) -> "QuickBooksDesktop":
         self.rp = self._factory()
@@ -129,11 +171,15 @@ class QuickBooksDesktop:
         except Exception as e:
             err = SDKError(f"{name} request (qbXML {_version_of(xml)}): {_explain(e)}")
             err.parse_error = _is_parse_error(e)
+            err.request_rejected = True
             raise err from e
+        raw, removed = clean_xml(raw)
+        self.invalid_chars_removed += removed
         try:
             return ET.fromstring(raw)
         except ET.ParseError as e:
-            raise SDKError(f"{name}: QuickBooks returned a response that isn't valid XML ({e})") from e
+            raise SDKError(f"{name}: QuickBooks returned a response that isn't valid XML ({e}). "
+                           "This comes from the company data, not the request.") from e
 
     def query(self, request: str, body: str = "", page_size: int = 500) -> Iterator[ET.Element]:
         """Yield every *Ret element for a query, paging with qbXML iterators.

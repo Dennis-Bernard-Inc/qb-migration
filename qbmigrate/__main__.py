@@ -58,7 +58,7 @@ def cmd_extract(args) -> int:
             res = extract(qb, out, args.from_date, args.to_date, paid, progress=lambda m: print("  " + m))
     except SDKError as e:
         print(f"QuickBooks Desktop error: {e}")
-        if qb.last_request:
+        if qb.last_request and e.request_rejected:
             # The request holds only query settings (dates, filters), no company data.
             out.mkdir(parents=True, exist_ok=True)
             dump = out / "failed_request.xml"
@@ -77,6 +77,9 @@ def cmd_extract(args) -> int:
               "they migrate with a QBO-assigned number")
     if res.invoices_without_lines:
         print(f"  note: {res.invoices_without_lines} invoice(s) have no item lines and will be skipped")
+    if res.invalid_chars_removed:
+        print(f"  note: removed {res.invalid_chars_removed} invalid control character(s) from the "
+              "QuickBooks data (usually pasted into notes or addresses); the rest of each field is kept")
     print("Next: python -m qbmigrate validate")
     return 0
 

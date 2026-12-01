@@ -223,6 +223,7 @@ class ExtractResult:
     invoice_lines: int = 0
     invoices_without_number: int = 0
     invoices_without_lines: int = 0
+    invalid_chars_removed: int = 0
 
 
 def _write(path: Path, headers: list[str], rows) -> int:
@@ -283,4 +284,5 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, from_date: str | None = None,
             yield from r
 
     _write(out_dir / "invoices.csv", INVOICE_HEADERS, rows())
+    res.invalid_chars_removed = qb.invalid_chars_removed
     return res
