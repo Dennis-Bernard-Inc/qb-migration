@@ -1,49 +1,86 @@
 # DB Pro Accounting Migration
 
 Moves **Customers (including jobs)**, **Products & Services** and **Invoices** from
-QuickBooks Desktop Enterprise into QuickBooks Online, using CSV exports from Desktop
-and the QuickBooks Online Accounting API.
+QuickBooks Desktop Enterprise into QuickBooks Online. It extracts CSV files from Desktop
+with the QuickBooks SDK, then loads them through the QuickBooks Online Accounting API.
 
 Intuit app: **DB Pro Accounting Migration**, in the *QB Enterprise To Online Migration*
 workspace. Scope: `com.intuit.quickbooks.accounting`.
 
 ## 1. Setup
 
+On Windows (the computer with QuickBooks Desktop, if you'll use `extract`):
+
 ```bash
-python3 -m venv .venv && . .venv/bin/activate
+py -m venv .venv
+.venv\Scripts\activate
 pip install -r requirements.txt
-cp .env.example .env     # then paste the client secret from the app's Keys page
+copy .env.example .env     # then paste the client secret from the app's Keys page
 ```
+
+On macOS/Linux, use `python3 -m venv .venv && . .venv/bin/activate` and `cp`.
 
 The app's redirect URIs must include `http://localhost:8000/callback`.
 
-## 2. Export from QuickBooks Desktop Enterprise
+## 2. Extract from QuickBooks Desktop Enterprise
 
-Save the three exports as CSV (e.g. into `exports/`, which is git-ignored):
+`extract` reads the company file through the QuickBooks SDK and writes
+`customers.csv`, `items.csv` and `invoices.csv` to **Documents\Quickbooks-Extract\**.
+Run it on the Windows computer where QuickBooks Desktop is installed:
 
-| File | Where in QBD |
-|---|---|
-| `customers.csv` | Customer Center → Excel → **Export Customer List**. Include inactive customers if you want them carried over. |
-| `items.csv` | Lists → Item List → Excel → **Export all Items**. |
-| `invoices.csv` | Reports → Custom Reports → **Transaction Detail**. Filters: *Transaction Type = Invoice*, *Detail Level = All except summary*, and your date range. Columns: Type, Date, Num, Name, Memo, Item, Item Description, Qty, Sales Price, Amount, Due Date, Terms, Sales Tax Code. Then Excel → Create New Worksheet → **CSV**. |
-
-Column headers are matched loosely (see `qbmigrate/sources.py`), so the stock exports
-work as-is. The `samples/` folder shows the expected shapes.
-
-## 3. Run
+1. Open QuickBooks Desktop and the company file.
+2. **First time only:** log in as **Admin** in **single-user mode**. When you run
+   `extract`, QuickBooks shows an *Application Certificate* dialog for
+   "DB Pro Accounting Migration". Choose **Yes, always; allow access even if
+   QuickBooks is not running**, and log in as Admin. After that, any user and
+   multi-user mode work.
+3. Run:
 
 ```bash
-python -m qbmigrate validate --customers exports/customers.csv --items exports/items.csv --invoices exports/invoices.csv
+python -m qbmigrate extract                    # everything
+python -m qbmigrate extract --invoices open    # only unpaid invoices (see "Known limits")
+python -m qbmigrate extract --from-date 2025-01-01 --to-date 2026-11-30
+```
+
+Other options: `--output-dir`, `--company-file "C:\path\Company.qbw"` (default: the file
+open in QuickBooks), and `--qbxml-version` (default: the newest version your QuickBooks
+supports).
+
+What's extracted:
+
+* **Customers and jobs**, active and inactive, as `Customer:Job` full names, with
+  contacts, addresses, terms, notes and balances.
+* **Items** of every type, with accounts, prices, costs and quantity on hand.
+* **Invoices** with their lines. Group items are expanded into their member lines,
+  and description-only lines are left out. Each row carries QuickBooks' transaction ID,
+  so invoices without an invoice number still migrate (QBO assigns the number).
+
+If `extract` reports *Class not registered*, this Python can't load the QuickBooks SDK
+request processor. Many QuickBooks versions ship it as 32-bit only: install the
+32-bit build of Python (or the QuickBooks SDK) and try again.
+
+**Manual alternative:** you can also export the files by hand from Desktop and save
+them in the same folder. Use *Customer Center → Excel → Export Customer List*,
+*Item List → Excel → Export all Items*, and a *Transaction Detail* report filtered to
+invoices (*Detail Level = All except summary*).
+
+## 3. Migrate to QuickBooks Online
+
+This step can run on any computer that has the three CSV files. The commands read from
+`Documents\Quickbooks-Extract\` unless you pass a file path.
+
+```bash
+python -m qbmigrate validate      # offline check of the CSV files
 python -m qbmigrate auth          # opens the browser and asks you to pick the QBO company
 python -m qbmigrate check         # shows company, invoice numbering and inventory settings, and default accounts
-python -m qbmigrate customers exports/customers.csv
-python -m qbmigrate items exports/items.csv --inventory-start-date 2026-11-30
-python -m qbmigrate invoices exports/invoices.csv --limit 5   # trial run, check them in QBO
-python -m qbmigrate invoices exports/invoices.csv
+python -m qbmigrate customers
+python -m qbmigrate items --inventory-start-date 2026-11-30
+python -m qbmigrate invoices --limit 5   # trial run, check them in QBO
+python -m qbmigrate invoices
 python -m qbmigrate finalize      # deactivates records that were inactive in QBD
 ```
 
-Or in one go: `python -m qbmigrate all --customers ... --items ... --invoices ...`.
+Or in one go: `python -m qbmigrate all`.
 
 Every step can be re-run safely. Created records are tracked in
 `migration_state/<realmId>/id_map.json`. Records that already exist in QBO with the
@@ -66,7 +103,8 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
 * **Invoice numbers** are kept only if *Custom transaction numbers* is on in QBO.
   The original number is always written to the invoice's private note.
 * **Sales tax:** QBD tax lines are dropped and QBO calculates tax from each line's
-  `TAX`/`NON` code. Where totals differ, the report lists both the QBO and QBD totals.
+  `TAX`/`NON` code. (The SDK extract keeps each invoice's QBD tax total in the
+  *Invoice Sales Tax* column for comparison.) Where totals differ, the report lists both the QBO and QBD totals.
 
 ## Known limits (plan for these)
 

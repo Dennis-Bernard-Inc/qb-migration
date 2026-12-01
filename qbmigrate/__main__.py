@@ -7,6 +7,12 @@ from pathlib import Path
 
 from . import sources
 from .config import Config
+from .extract import default_extract_dir
+
+
+def _file(arg: str | None, name: str) -> Path:
+    """Use the given path, or fall back to Documents\\Quickbooks-Extract\\<name>."""
+    return Path(arg) if arg else default_extract_dir() / name
 
 
 def _load_invoices(path: Path, negate: bool):
@@ -17,9 +23,50 @@ def _load_invoices(path: Path, negate: bool):
     return invoices, warnings
 
 
+def _iso_date(value: str) -> str:
+    from datetime import date
+    try:
+        return date.fromisoformat(value).isoformat()
+    except ValueError:
+        raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD, got {value!r}")
+
+
+def cmd_extract(args) -> int:
+    """Pull customers, items and invoices out of QuickBooks Desktop into CSV files."""
+    from .extract import extract
+    from .qbsdk import OPEN_DO_NOT_CARE, OPEN_MULTI_USER, OPEN_SINGLE_USER, QuickBooksDesktop, SDKError
+
+    out = Path(args.output_dir) if args.output_dir else default_extract_dir()
+    mode = {"any": OPEN_DO_NOT_CARE, "single": OPEN_SINGLE_USER, "multi": OPEN_MULTI_USER}[args.mode]
+    paid = {"all": "All", "open": "NotPaidOnly", "paid": "PaidOnly"}[args.invoices]
+    print(f"Connecting to QuickBooks Desktop ({args.company_file or 'the company file open now'})...")
+    try:
+        with QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version) as qb:
+            print(f"  connected (qbXML {qb.version})")
+            res = extract(qb, out, args.from_date, args.to_date, paid, progress=lambda m: print("  " + m))
+    except SDKError as e:
+        print(f"QuickBooks Desktop error: {e}")
+        return 1
+    print(f"Wrote to {out}:")
+    print(f"  customers.csv  {res.customers} customers and jobs")
+    print(f"  items.csv      {res.items} items")
+    print(f"  invoices.csv   {res.invoices} invoices, {res.invoice_lines} lines")
+    if res.invoices_without_number:
+        print(f"  note: {res.invoices_without_number} invoice(s) have no invoice number in QBD; "
+              "they migrate with a QBO-assigned number")
+    if res.invoices_without_lines:
+        print(f"  note: {res.invoices_without_lines} invoice(s) have no item lines and will be skipped")
+    print("Next: python -m qbmigrate validate")
+    return 0
+
+
 def cmd_validate(args) -> int:
     """Parse the exports offline and report problems before touching QBO."""
     problems = 0
+    if not (args.customers or args.items or args.invoices):
+        args.customers, args.items, args.invoices = (str(_file(None, n)) for n in
+                                                     ("customers.csv", "items.csv", "invoices.csv"))
+        print(f"Checking files in {default_extract_dir()}")
     cust_names: set[str] = set()
     item_names: dict[str, str | None] = {}
     if args.customers:
@@ -109,19 +156,19 @@ def _run(fn) -> int:
 
 
 def cmd_customers(args) -> int:
-    recs = sources.read_customers(Path(args.file))
+    recs = sources.read_customers(_file(args.file, "customers.csv"))
     print(f"Migrating {len(recs)} customers...")
     return _run(lambda m: m.migrate_customers(recs))
 
 
 def cmd_items(args) -> int:
-    recs = sources.read_items(Path(args.file))
+    recs = sources.read_items(_file(args.file, "items.csv"))
     print(f"Migrating {len(recs)} items...")
     return _run(lambda m: m.migrate_items(recs, args.inventory_start_date))
 
 
 def cmd_invoices(args) -> int:
-    recs, warnings = _load_invoices(Path(args.file), args.negate_amounts)
+    recs, warnings = _load_invoices(_file(args.file, "invoices.csv"), args.negate_amounts)
     for w in warnings:
         print(f"  {w}")
     print(f"Migrating {len(recs)} invoices...")
@@ -134,9 +181,9 @@ def cmd_finalize(args) -> int:
 
 
 def cmd_all(args) -> int:
-    custs = sources.read_customers(Path(args.customers))
-    items = sources.read_items(Path(args.items))
-    invs, warnings = _load_invoices(Path(args.invoices), args.negate_amounts)
+    custs = sources.read_customers(_file(args.customers, "customers.csv"))
+    items = sources.read_items(_file(args.items, "items.csv"))
+    invs, warnings = _load_invoices(_file(args.invoices, "invoices.csv"), args.negate_amounts)
     for w in warnings:
         print(f"  {w}")
 
@@ -162,21 +209,35 @@ def main() -> int:
     s = sub.add_parser("check", help="verify the connection and QBO settings the migration relies on")
     s.set_defaults(fn=cmd_check)
 
+    s = sub.add_parser("extract", help="pull customers, items and invoices from QuickBooks Desktop "
+                                       "(Windows, via the QuickBooks SDK) into CSV files")
+    s.add_argument("--output-dir", help="default: Documents\\Quickbooks-Extract")
+    s.add_argument("--company-file", help="full path to the .qbw file (default: the one open in QuickBooks)")
+    s.add_argument("--invoices", choices=["all", "open", "paid"], default="all",
+                   help="which invoices to extract by paid status (default: all)")
+    s.add_argument("--from-date", type=_iso_date, help="earliest invoice date, YYYY-MM-DD")
+    s.add_argument("--to-date", type=_iso_date, help="latest invoice date, YYYY-MM-DD")
+    s.add_argument("--mode", choices=["any", "single", "multi"], default="any",
+                   help="company file open mode (default: whatever is already open)")
+    s.add_argument("--qbxml-version", help="force a qbXML version, e.g. 13.0 (default: newest supported)")
+    s.set_defaults(fn=cmd_extract)
+
     s = sub.add_parser("validate", help="parse the export files offline and report problems")
     s.add_argument("--customers"); s.add_argument("--items"); s.add_argument("--invoices")
     s.add_argument("--negate-amounts", action="store_true")
     s.set_defaults(fn=cmd_validate)
 
     s = sub.add_parser("customers", help="migrate customers and jobs")
-    s.add_argument("file"); s.set_defaults(fn=cmd_customers)
+    s.add_argument("file", nargs="?", help="default: Documents\\Quickbooks-Extract\\customers.csv")
+    s.set_defaults(fn=cmd_customers)
 
     s = sub.add_parser("items", help="migrate products and services")
-    s.add_argument("file")
+    s.add_argument("file", nargs="?", help="default: Documents\\Quickbooks-Extract\\items.csv")
     s.add_argument("--inventory-start-date", help="YYYY-MM-DD as-of date for inventory quantities (default: today)")
     s.set_defaults(fn=cmd_items)
 
     s = sub.add_parser("invoices", help="migrate invoices (run customers and items first)")
-    s.add_argument("file")
+    s.add_argument("file", nargs="?", help="default: Documents\\Quickbooks-Extract\\invoices.csv")
     s.add_argument("--negate-amounts", action="store_true",
                    help="flip line amount signs (for reports that show income as negative)")
     s.add_argument("--limit", type=int, help="create at most N invoices (useful for a trial run)")
@@ -186,8 +247,7 @@ def main() -> int:
     s.set_defaults(fn=cmd_finalize)
 
     s = sub.add_parser("all", help="customers, items, invoices, then finalize")
-    s.add_argument("--customers", required=True); s.add_argument("--items", required=True)
-    s.add_argument("--invoices", required=True)
+    s.add_argument("--customers"); s.add_argument("--items"); s.add_argument("--invoices")
     s.add_argument("--negate-amounts", action="store_true")
     s.add_argument("--inventory-start-date")
     s.set_defaults(fn=cmd_all)
@@ -197,6 +257,11 @@ def main() -> int:
         return args.fn(args)
     except sources.SourceError as e:
         print(f"Input error: {e}")
+        return 2
+    except FileNotFoundError as e:
+        print(f"File not found: {e.filename}\n"
+              "Run `python -m qbmigrate extract` on the QuickBooks Desktop computer first, "
+              "or pass the path to your CSV file.")
         return 2
 
 

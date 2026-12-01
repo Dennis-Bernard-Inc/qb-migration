@@ -316,7 +316,7 @@ class Migrator:
                 self._record("Invoice", key, "failed",
                              msg=f"customer {rec.customer!r} was not migrated")
                 continue
-            if f"{rec.num}|{cust_id}" in existing:
+            if rec.num and f"{rec.num}|{cust_id}" in existing:
                 done[key] = existing[f"{rec.num}|{cust_id}"]
                 self._record("Invoice", key, "matched existing", done[key])
                 self.s.save()
@@ -351,7 +351,8 @@ class Migrator:
             if not lines:
                 self._record("Invoice", key, "skipped", msg="no migratable lines; " + "; ".join(notes))
                 continue
-            private = [f"Migrated from QuickBooks Desktop invoice #{rec.num}"]
+            private = [f"Migrated from QuickBooks Desktop invoice #{rec.num}" if rec.num
+                       else "Migrated from QuickBooks Desktop invoice (no number in QBD)"]
             if rec.po:
                 private.append(f"P.O. #{rec.po}")
             if rec.memo:

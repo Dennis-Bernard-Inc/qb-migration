@@ -82,6 +82,7 @@ INVOICE_COLUMNS = {
     "po": ["po", "ponumber", "pono"],
     "tax_code": ["salestaxcode", "taxcode", "tax"],
     "ship_date": ["shipdate"],
+    "txn_id": ["qbdtxnid", "txnid"],
 }
 
 # QBD item type -> QBO item type. None means "not migrated as an item".
@@ -240,10 +241,13 @@ class InvoiceRec:
     ship_date: str | None
     lines: list[InvoiceLine] = field(default_factory=list)
     first_line: int = 0
+    txn_id: str = ""
 
     @property
     def key(self) -> str:
-        return f"{self.num}|{self.customer}"
+        # SDK extracts carry QuickBooks' own transaction ID, which is unique even
+        # when an invoice number is blank or reused.
+        return self.txn_id or f"{self.num}|{self.customer}"
 
     @property
     def total(self) -> Decimal:
@@ -259,19 +263,19 @@ def read_invoices(path: Path, negate_amounts: bool = False) -> tuple[list[Invoic
         ln = r["_line"]
         if r.get("type") and _norm(r["type"]) != "invoice":
             continue
-        num, cust = r.get("num", ""), r.get("customer", "")
-        if not num or not cust:
+        num, cust, txn = r.get("num", ""), r.get("customer", ""), r.get("txn_id", "")
+        if not cust or not (num or txn):
             if r.get("item") or r.get("amount"):
                 warnings.append(f"line {ln}: skipped, missing invoice number or customer")
             continue
-        key = f"{num}|{cust}"
+        key = txn or f"{num}|{cust}"
         inv = invoices.get(key)
         if inv is None:
             inv = invoices[key] = InvoiceRec(
                 num=num, customer=cust, date=date(r.get("date", "")),
                 due_date=date(r.get("due_date", "")), terms=r.get("terms", ""),
                 memo=r.get("memo", ""), po=r.get("po", ""),
-                ship_date=date(r.get("ship_date", "")), first_line=ln)
+                ship_date=date(r.get("ship_date", "")), first_line=ln, txn_id=txn)
         item = r.get("item", "")
         if not item:
             # Header / A/R posting rows in a Transaction Detail report have no item.
