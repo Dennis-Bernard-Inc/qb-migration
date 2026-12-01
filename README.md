@@ -39,14 +39,27 @@ Run it on the Windows computer where QuickBooks Desktop is installed:
 ```bash
 python -m qbmigrate extract                    # everything (the default)
 python -m qbmigrate extract --invoices open    # only unpaid invoices (see "Known limits")
-python -m qbmigrate extract --from-date 01/01/2025 --to-date 11/30/2026
-python -m qbmigrate extract --from-date 2025-01-01                    # 2025 through today
+python -m qbmigrate extract --invoices-from 01/01/2025 --invoices-to 11/30/2026
+python -m qbmigrate extract --limit 25         # a small sample of each file, for a trial run
 ```
 
-**Date range:** by default every invoice is extracted. `--from-date` and `--to-date`
-limit invoices by invoice date, inclusive. Use either one or both, written as
-`YYYY-MM-DD` or `MM/DD/YYYY`. Customers and items are always extracted in full,
-because invoices in the range can refer to customers and items created earlier.
+**Filters.** Each file has its own date range and limit. With no filters, everything
+is extracted. Dates are inclusive and can be written as `YYYY-MM-DD` or `MM/DD/YYYY`.
+
+| File | Date range (filters on) | Limit |
+|---|---|---|
+| `customers.csv` | `--customers-from` / `--customers-to` (date created) | `--customers-limit N` |
+| `items.csv` | `--items-from` / `--items-to` (date created) | `--items-limit N` |
+| `invoices.csv` | `--invoices-from` / `--invoices-to` (invoice date) | `--invoices-limit N` (invoices, not lines) |
+
+`--limit N` applies to all three files unless a per-file limit is given.
+`--from-date` and `--to-date` still work as aliases for the invoice range. Limits take
+the first N records in QuickBooks' order. Customers or items with no creation date
+recorded are left out whenever a date range is set for that file.
+
+Invoices can only migrate if their customer and items are migrated too. If the
+customer or item filters leave out records that extracted invoices use, `extract`
+warns you, and `validate` lists them.
 
 Other options: `--output-dir`, `--company-file "C:\path\Company.qbw"` (default: the file
 open in QuickBooks), and `--qbxml-version` (default: the newest version your QuickBooks

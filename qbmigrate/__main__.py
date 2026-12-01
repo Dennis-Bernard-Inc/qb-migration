@@ -34,28 +34,43 @@ def _iso_date(value: str) -> str:
     raise argparse.ArgumentTypeError(f"expected YYYY-MM-DD or MM/DD/YYYY, got {value!r}")
 
 
+def _positive_int(value: str) -> int:
+    try:
+        n = int(value)
+    except ValueError:
+        n = 0
+    if n < 1:
+        raise argparse.ArgumentTypeError(f"expected a whole number of 1 or more, got {value!r}")
+    return n
+
+
 def cmd_extract(args) -> int:
     """Pull customers, items and invoices out of QuickBooks Desktop into CSV files."""
-    from .extract import extract
+    from .extract import Filter, extract
     from .qbsdk import OPEN_DO_NOT_CARE, OPEN_MULTI_USER, OPEN_SINGLE_USER, QuickBooksDesktop, SDKError
 
     out = Path(args.output_dir) if args.output_dir else default_extract_dir()
     mode = {"any": OPEN_DO_NOT_CARE, "single": OPEN_SINGLE_USER, "multi": OPEN_MULTI_USER}[args.mode]
     paid = {"all": "All", "open": "NotPaidOnly", "paid": "PaidOnly"}[args.invoices]
-    if args.from_date and args.to_date and args.from_date > args.to_date:
-        print(f"--from-date {args.from_date} is after --to-date {args.to_date}.")
-        return 2
-    if args.from_date or args.to_date:
-        span = f"{args.from_date or 'the beginning'} through {args.to_date or 'today'}"
-    else:
-        span = "all dates"
-    print(f"Invoices: {args.invoices}, {span}. Customers and items: all.")
+    filters = {}
+    for name in ("customers", "items", "invoices"):
+        start, end = getattr(args, f"{name}_from"), getattr(args, f"{name}_to")
+        if start and end and start > end:
+            print(f"--{name}-from {start} is after --{name}-to {end}.")
+            return 2
+        limit = getattr(args, f"{name}_limit") or args.limit
+        filters[name] = Filter(start, end, limit)
+    print("Extracting:")
+    print(f"  customers: {filters['customers'].describe('created')}")
+    print(f"  items:     {filters['items'].describe('created')}")
+    print(f"  invoices:  {args.invoices}, {filters['invoices'].describe('dated')}")
     print(f"Connecting to QuickBooks Desktop ({args.company_file or 'the company file open now'})...")
     qb = QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version)
     try:
         with qb:
             print(f"  connected (qbXML {qb.version})")
-            res = extract(qb, out, args.from_date, args.to_date, paid, progress=lambda m: print("  " + m))
+            res = extract(qb, out, filters["customers"], filters["items"], filters["invoices"],
+                          paid, progress=lambda m: print("  " + m))
     except SDKError as e:
         print(f"QuickBooks Desktop error: {e}")
         if qb.last_request and e.request_rejected:
@@ -80,6 +95,15 @@ def cmd_extract(args) -> int:
     if res.invalid_chars_removed:
         print(f"  note: removed {res.invalid_chars_removed} invalid control character(s) from the "
               "QuickBooks data (usually pasted into notes or addresses); the rest of each field is kept")
+    gaps = []
+    if res.invoices_missing_customer:
+        gaps.append(f"{res.invoices_missing_customer} invoice(s) are for customers")
+    if res.invoices_missing_item:
+        gaps.append(f"{res.invoices_missing_item} invoice(s) use items")
+    if gaps:
+        print(f"  WARNING: {' and '.join(gaps)} left out by your customer/item filters; those "
+              "invoices will fail to migrate. Widen the customer/item filters, or run "
+              "`python -m qbmigrate validate` to list them.")
     print("Next: python -m qbmigrate validate")
     return 0
 
@@ -239,11 +263,19 @@ def main() -> int:
     s.add_argument("--company-file", help="full path to the .qbw file (default: the one open in QuickBooks)")
     s.add_argument("--invoices", choices=["all", "open", "paid"], default="all",
                    help="which invoices to extract by paid status (default: all)")
-    s.add_argument("--from-date", type=_iso_date,
-                   help="only invoices dated on/after this date (YYYY-MM-DD or MM/DD/YYYY); "
-                        "default: no start limit")
-    s.add_argument("--to-date", type=_iso_date,
-                   help="only invoices dated on/before this date; default: no end limit")
+    s.add_argument("--limit", type=_positive_int,
+                   help="extract at most N records from each list (overridden by the per-file limits)")
+    for name, what in (("customers", "customers/jobs created"), ("items", "items created"),
+                       ("invoices", "invoices dated")):
+        g = s.add_argument_group(f"{name}.csv")
+        extra = ("--from-date",) if name == "invoices" else ()
+        g.add_argument(f"--{name}-from", *extra, type=_iso_date, dest=f"{name}_from",
+                       help=f"only {what} on/after this date (YYYY-MM-DD or MM/DD/YYYY)")
+        extra = ("--to-date",) if name == "invoices" else ()
+        g.add_argument(f"--{name}-to", *extra, type=_iso_date, dest=f"{name}_to",
+                       help=f"only {what} on/before this date")
+        g.add_argument(f"--{name}-limit", type=_positive_int, dest=f"{name}_limit",
+                       help="at most N " + ("invoices (not lines)" if name == "invoices" else name))
     s.add_argument("--mode", choices=["any", "single", "multi"], default="any",
                    help="company file open mode (default: whatever is already open)")
     s.add_argument("--qbxml-version", help="force a qbXML version, e.g. 13.0 (default: newest supported)")

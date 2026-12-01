@@ -216,6 +216,44 @@ def invoice_rows(inv: ET.Element) -> list[dict]:
 
 # --- extraction ------------------------------------------------------------------
 @dataclass
+class Filter:
+    """Which records to extract from one list. Dates are YYYY-MM-DD, inclusive.
+
+    Customers and items are filtered on the date they were created in QuickBooks;
+    invoices on the invoice date. `limit` caps the number of records (for invoices,
+    the number of invoices, not lines). Empty values mean "no restriction".
+    """
+    from_date: str | None = None
+    to_date: str | None = None
+    limit: int | None = None
+
+    @property
+    def active(self) -> bool:
+        return bool(self.from_date or self.to_date or self.limit)
+
+    def describe(self, date_label: str) -> str:
+        if self.from_date and self.to_date:
+            text = f"{date_label} {self.from_date} through {self.to_date}"
+        elif self.from_date:
+            text = f"{date_label} on or after {self.from_date}"
+        elif self.to_date:
+            text = f"{date_label} on or before {self.to_date}"
+        else:
+            text = "all dates"
+        return text + (f", first {self.limit}" if self.limit else "")
+
+    def date_ok(self, date: str) -> bool:
+        """`date` may be a full QuickBooks timestamp; only the date part is compared."""
+        if not (self.from_date or self.to_date):
+            return True
+        day = (date or "")[:10]
+        if not day:
+            return False  # no date recorded: can't place it inside a range
+        return (not self.from_date or day >= self.from_date) and \
+               (not self.to_date or day <= self.to_date)
+
+
+@dataclass
 class ExtractResult:
     customers: int = 0
     items: int = 0
@@ -224,6 +262,8 @@ class ExtractResult:
     invoices_without_number: int = 0
     invoices_without_lines: int = 0
     invalid_chars_removed: int = 0
+    invoices_missing_customer: int = 0
+    invoices_missing_item: int = 0
 
 
 def _write(path: Path, headers: list[str], rows) -> int:
@@ -243,35 +283,64 @@ def _write(path: Path, headers: list[str], rows) -> int:
     return n
 
 
-def extract(qb: QuickBooksDesktop, out_dir: Path, from_date: str | None = None,
-            to_date: str | None = None, paid_status: str = "All",
-            progress=print) -> ExtractResult:
+def _list_records(qb: QuickBooksDesktop, request: str, keep, flt: Filter):
+    """Yield list records (customers or items) matching `flt`, filtered on TimeCreated.
+
+    QuickBooks can only filter lists by modified date, so the created-date filter
+    is applied here while paging through the list.
+    """
+    page = min(500, flt.limit) if flt.limit and not (flt.from_date or flt.to_date) else 500
+    n = 0
+    for el in qb.query(request, "<ActiveStatus>All</ActiveStatus>", page_size=page):
+        if not keep(el) or not flt.date_ok(t(el, "TimeCreated")):
+            continue
+        yield el
+        n += 1
+        if flt.limit and n >= flt.limit:
+            return
+
+
+def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = None,
+            items: Filter | None = None, invoices: Filter | None = None,
+            paid_status: str = "All", progress=print) -> ExtractResult:
+    customers, items, invoices = customers or Filter(), items or Filter(), invoices or Filter()
     out_dir.mkdir(parents=True, exist_ok=True)
     res = ExtractResult()
+    customer_names: set[str] = set()
+    item_names: set[str] = set()
 
-    progress("Reading customers and jobs...")
-    res.customers = _write(out_dir / "customers.csv", CUSTOMER_HEADERS,
-                           (customer_row(c) for c in
-                            qb.query("CustomerQuery", "<ActiveStatus>All</ActiveStatus>")
-                            if c.tag == "CustomerRet"))
+    progress(f"Reading customers and jobs ({customers.describe('created')})...")
 
-    progress("Reading items...")
-    res.items = _write(out_dir / "items.csv", ITEM_HEADERS,
-                       (item_row(i) for i in
-                        qb.query("ItemQuery", "<ActiveStatus>All</ActiveStatus>")
-                        if i.tag.startswith("Item") and i.tag.endswith("Ret")))
+    def customer_rows():
+        for c in _list_records(qb, "CustomerQuery", lambda e: e.tag == "CustomerRet", customers):
+            row = customer_row(c)
+            customer_names.add(row["Customer"])
+            yield row
+    res.customers = _write(out_dir / "customers.csv", CUSTOMER_HEADERS, customer_rows())
 
-    progress("Reading invoices...")
+    progress(f"Reading items ({items.describe('created')})...")
+
+    def item_rows():
+        for i in _list_records(qb, "ItemQuery",
+                               lambda e: e.tag.startswith("Item") and e.tag.endswith("Ret"), items):
+            row = item_row(i)
+            item_names.add(row["Item"])
+            yield row
+    res.items = _write(out_dir / "items.csv", ITEM_HEADERS, item_rows())
+
+    progress(f"Reading invoices ({invoices.describe('dated')})...")
     body = ""
-    if from_date or to_date:
+    if invoices.from_date or invoices.to_date:
         body += "<TxnDateRangeFilter>"
-        body += f"<FromTxnDate>{from_date}</FromTxnDate>" if from_date else ""
-        body += f"<ToTxnDate>{to_date}</ToTxnDate>" if to_date else ""
+        body += f"<FromTxnDate>{invoices.from_date}</FromTxnDate>" if invoices.from_date else ""
+        body += f"<ToTxnDate>{invoices.to_date}</ToTxnDate>" if invoices.to_date else ""
         body += "</TxnDateRangeFilter>"
     body += f"<PaidStatus>{paid_status}</PaidStatus><IncludeLineItems>true</IncludeLineItems>"
+    check_refs = customers.active or items.active
 
-    def rows():
-        for inv in qb.query("InvoiceQuery", body, page_size=200):
+    def invoice_csv_rows():
+        page = min(200, invoices.limit) if invoices.limit else 200
+        for inv in qb.query("InvoiceQuery", body, page_size=page):
             if inv.tag != "InvoiceRet":
                 continue
             res.invoices += 1
@@ -280,9 +349,16 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, from_date: str | None = None,
             r = invoice_rows(inv)
             if not r:
                 res.invoices_without_lines += 1
+            if check_refs:
+                if customers.active and ref(inv, "CustomerRef") not in customer_names:
+                    res.invoices_missing_customer += 1
+                if items.active and any(x["Item"] not in item_names for x in r):
+                    res.invoices_missing_item += 1
             res.invoice_lines += len(r)
             yield from r
+            if invoices.limit and res.invoices >= invoices.limit:
+                return
 
-    _write(out_dir / "invoices.csv", INVOICE_HEADERS, rows())
+    _write(out_dir / "invoices.csv", INVOICE_HEADERS, invoice_csv_rows())
     res.invalid_chars_removed = qb.invalid_chars_removed
     return res
