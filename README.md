@@ -22,6 +22,10 @@ On macOS/Linux, use `python3 -m venv .venv && . .venv/bin/activate` and `cp`.
 
 The app's redirect URIs must include `http://localhost:8000/callback`.
 
+**Help:** `python -m qbmigrate -h` (or `--help`, or no command at all) lists every
+command in the order you use them. `python -m qbmigrate <command> -h` shows all the
+options for one command.
+
 ## 2. Extract from QuickBooks Desktop Enterprise
 
 `extract` reads the company file through the QuickBooks SDK and writes

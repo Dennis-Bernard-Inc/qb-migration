@@ -247,18 +247,96 @@ def cmd_all(args) -> int:
     return _run(go)
 
 
-def main() -> int:
-    p = argparse.ArgumentParser(prog="qbmigrate",
-                                description="Migrate QuickBooks Desktop exports into QuickBooks Online.")
-    sub = p.add_subparsers(dest="cmd", required=True)
+PROG = "python -m qbmigrate"
 
-    s = sub.add_parser("auth", help="connect to a QuickBooks Online company (opens a browser)")
+# One-line description of each command, in workflow order. Used for the main
+# help screen and as each command's own description.
+COMMANDS = {
+    "extract": "Pull customers, items and invoices from QuickBooks Desktop into CSV files "
+               "in the exports folder (Windows, with QuickBooks Desktop open).",
+    "validate": "Check the CSV files offline and list problems before migrating.",
+    "auth": "Sign in to QuickBooks Online and choose the company to migrate into "
+            "(opens a browser).",
+    "check": "Show the connected company and the QuickBooks Online settings the migration "
+             "relies on.",
+    "customers": "Migrate customers and jobs.",
+    "items": "Migrate products and services.",
+    "invoices": "Migrate invoices (run customers and items first).",
+    "finalize": "Mark customers and items that were inactive in QuickBooks Desktop as "
+                "inactive in QuickBooks Online.",
+    "all": "Run customers, items, invoices and finalize in one go.",
+}
+
+STEPS = [
+    ("1. On the QuickBooks Desktop computer", ["extract"]),
+    ("2. Check the extracted files", ["validate"]),
+    ("3. Connect to QuickBooks Online", ["auth", "check"]),
+    ("4. Migrate, in this order", ["customers", "items", "invoices", "finalize", "all"]),
+]
+
+
+def main_help() -> str:
+    import textwrap
+    lines = [
+        "DB Pro Accounting Migration: QuickBooks Desktop Enterprise to QuickBooks Online",
+        "",
+        f"usage: {PROG} <command> [options]",
+        f"       {PROG} <command> -h      show all options for one command",
+        f"       {PROG} -h | --help       show this list",
+        "",
+        "Commands:",
+    ]
+    for title, names in STEPS:
+        lines.append(f"  {title}")
+        for name in names:
+            wrapped = textwrap.wrap(COMMANDS[name], width=64)
+            lines.append(f"    {name:<11}{wrapped[0]}")
+            lines.extend(f"    {'':<11}{more}" for more in wrapped[1:])
+        lines.append("")
+    lines += [
+        "Common options:",
+        "  extract    --invoices all|open|paid   --limit N",
+        "             --customers-from / --customers-to / --customers-limit",
+        "             --items-from / --items-to / --items-limit",
+        "             --invoices-from / --invoices-to / --invoices-limit",
+        "  invoices   --limit N (trial run)      --negate-amounts",
+        "",
+        "Files:",
+        "  CSV files are read from and written to the exports folder in the application",
+        "  folder. Progress and a report of every action are kept in",
+        "  migration_state\\<company id>\\. Settings and credentials go in .env.",
+        "",
+        "Examples:",
+        f"  {PROG} extract --invoices open",
+        f"  {PROG} extract --limit 25",
+        f"  {PROG} validate",
+        f"  {PROG} invoices --limit 5",
+        f"  {PROG} extract -h",
+    ]
+    return "\n".join(lines) + "\n"
+
+
+class _Parser(argparse.ArgumentParser):
+    """Top-level parser whose -h/--help shows the grouped command list."""
+    def format_help(self) -> str:
+        return main_help()
+
+
+def main() -> int:
+    p = _Parser(prog=PROG, usage=f"{PROG} <command> [options]")
+    # Commands use the standard parser, so `<command> -h` shows that command's own options.
+    sub = p.add_subparsers(dest="cmd", metavar="<command>", title="commands", prog=PROG,
+                           parser_class=argparse.ArgumentParser)
+
+    def command(name: str, **kw):
+        return sub.add_parser(name, help=COMMANDS[name], description=COMMANDS[name], **kw)
+
+    s = command("auth")
     s.set_defaults(fn=cmd_auth)
-    s = sub.add_parser("check", help="verify the connection and QBO settings the migration relies on")
+    s = command("check")
     s.set_defaults(fn=cmd_check)
 
-    s = sub.add_parser("extract", help="pull customers, items and invoices from QuickBooks Desktop "
-                                       "(Windows, via the QuickBooks SDK) into CSV files")
+    s = command("extract")
     s.add_argument("--output-dir", help="default: the exports folder in the application folder")
     s.add_argument("--company-file", help="full path to the .qbw file (default: the one open in QuickBooks)")
     s.add_argument("--invoices", choices=["all", "open", "paid"], default="all",
@@ -281,37 +359,47 @@ def main() -> int:
     s.add_argument("--qbxml-version", help="force a qbXML version, e.g. 13.0 (default: newest supported)")
     s.set_defaults(fn=cmd_extract)
 
-    s = sub.add_parser("validate", help="parse the export files offline and report problems")
-    s.add_argument("--customers"); s.add_argument("--items"); s.add_argument("--invoices")
-    s.add_argument("--negate-amounts", action="store_true")
+    s = command("validate")
+    s.add_argument("--customers", help="default: exports\\customers.csv in the application folder")
+    s.add_argument("--items", help="default: exports\\items.csv in the application folder")
+    s.add_argument("--invoices", help="default: exports\\invoices.csv in the application folder")
+    s.add_argument("--negate-amounts", action="store_true",
+                   help="flip invoice line amount signs (for reports that show income as negative)")
     s.set_defaults(fn=cmd_validate)
 
-    s = sub.add_parser("customers", help="migrate customers and jobs")
+    s = command("customers")
     s.add_argument("file", nargs="?", help="default: exports\\customers.csv in the application folder")
     s.set_defaults(fn=cmd_customers)
 
-    s = sub.add_parser("items", help="migrate products and services")
+    s = command("items")
     s.add_argument("file", nargs="?", help="default: exports\\items.csv in the application folder")
     s.add_argument("--inventory-start-date", help="YYYY-MM-DD as-of date for inventory quantities (default: today)")
     s.set_defaults(fn=cmd_items)
 
-    s = sub.add_parser("invoices", help="migrate invoices (run customers and items first)")
+    s = command("invoices")
     s.add_argument("file", nargs="?", help="default: exports\\invoices.csv in the application folder")
     s.add_argument("--negate-amounts", action="store_true",
                    help="flip line amount signs (for reports that show income as negative)")
     s.add_argument("--limit", type=int, help="create at most N invoices (useful for a trial run)")
     s.set_defaults(fn=cmd_invoices)
 
-    s = sub.add_parser("finalize", help="mark QBD-inactive customers/items inactive in QBO")
+    s = command("finalize")
     s.set_defaults(fn=cmd_finalize)
 
-    s = sub.add_parser("all", help="customers, items, invoices, then finalize")
-    s.add_argument("--customers"); s.add_argument("--items"); s.add_argument("--invoices")
-    s.add_argument("--negate-amounts", action="store_true")
-    s.add_argument("--inventory-start-date")
+    s = command("all")
+    s.add_argument("--customers", help="default: exports\\customers.csv in the application folder")
+    s.add_argument("--items", help="default: exports\\items.csv in the application folder")
+    s.add_argument("--invoices", help="default: exports\\invoices.csv in the application folder")
+    s.add_argument("--negate-amounts", action="store_true",
+                   help="flip invoice line amount signs (for reports that show income as negative)")
+    s.add_argument("--inventory-start-date",
+                   help="YYYY-MM-DD as-of date for inventory quantities (default: today)")
     s.set_defaults(fn=cmd_all)
 
     args = p.parse_args()
+    if not args.cmd:                      # no command given: show the command list
+        print(main_help(), end="")
+        return 0
     try:
         return args.fn(args)
     except sources.SourceError as e:
