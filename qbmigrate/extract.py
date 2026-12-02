@@ -294,7 +294,11 @@ def _list_records(qb: QuickBooksDesktop, request: str, keep, flt: Filter):
 
 def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = None,
             items: Filter | None = None, invoices: Filter | None = None,
-            paid_status: str = "All", progress=print) -> ExtractResult:
+            paid_status: str = "All", progress=print,
+            items_created_date: str | None = None) -> ExtractResult:
+    """`items_created_date` (YYYY-MM-DD), if given, replaces the Date Created value
+    written to items.csv for every item. Item date filters still use each item's
+    real QuickBooks Desktop creation date."""
     customers, items, invoices = customers or Filter(), items or Filter(), invoices or Filter()
     out_dir.mkdir(parents=True, exist_ok=True)
     res = ExtractResult()
@@ -316,6 +320,8 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
         for i in _list_records(qb, "ItemQuery",
                                lambda e: e.tag.startswith("Item") and e.tag.endswith("Ret"), items):
             row = item_row(i)
+            if items_created_date:
+                row["Date Created"] = items_created_date
             item_names.add(row["Item"])
             yield row
     res.items = _write(out_dir / "items.csv", ITEM_HEADERS, item_rows())

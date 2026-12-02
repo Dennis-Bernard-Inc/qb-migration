@@ -62,7 +62,8 @@ def cmd_extract(args) -> int:
         filters[name] = Filter(start, end, limit)
     print("Extracting:")
     print(f"  customers: {filters['customers'].describe('created')}")
-    print(f"  items:     {filters['items'].describe('created')}")
+    print(f"  items:     {filters['items'].describe('created')}"
+          + (f"; Date Created written as {args.items_created_date}" if args.items_created_date else ""))
     print(f"  invoices:  {args.invoices}, {filters['invoices'].describe('dated')}")
     print(f"Connecting to QuickBooks Desktop ({args.company_file or 'the company file open now'})...")
     qb = QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version)
@@ -70,7 +71,8 @@ def cmd_extract(args) -> int:
         with qb:
             print(f"  connected (qbXML {qb.version})")
             res = extract(qb, out, filters["customers"], filters["items"], filters["invoices"],
-                          paid, progress=lambda m: print("  " + m))
+                          paid, progress=lambda m: print("  " + m),
+                          items_created_date=args.items_created_date)
     except SDKError as e:
         print(f"QuickBooks Desktop error: {e}")
         if qb.last_request and e.request_rejected:
@@ -297,7 +299,7 @@ def main_help() -> str:
         "Common options:",
         "  extract    --invoices all|open|paid   --limit N",
         "             --customers-from / --customers-to / --customers-limit",
-        "             --items-from / --items-to / --items-limit",
+        "             --items-from / --items-to / --items-limit / --items-created-date",
         "             --invoices-from / --invoices-to / --invoices-limit",
         "  invoices   --limit N (trial run)      --negate-amounts",
         "",
@@ -354,6 +356,11 @@ def main() -> int:
                        help=f"only {what} on/before this date")
         g.add_argument(f"--{name}-limit", type=_positive_int, dest=f"{name}_limit",
                        help="at most N " + ("invoices (not lines)" if name == "invoices" else name))
+        if name == "items":
+            g.add_argument("--items-created-date", type=_iso_date,
+                           help="write this date as Date Created for every item in items.csv, "
+                                "instead of the QuickBooks creation date (YYYY-MM-DD or MM/DD/YYYY). "
+                                "Items only; --items-from/--items-to still use the real date")
     s.add_argument("--mode", choices=["any", "single", "multi"], default="any",
                    help="company file open mode (default: whatever is already open)")
     s.add_argument("--qbxml-version", help="force a qbXML version, e.g. 13.0 (default: newest supported)")

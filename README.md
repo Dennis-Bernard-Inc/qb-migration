@@ -59,6 +59,10 @@ is extracted. Dates are inclusive and can be written as `YYYY-MM-DD` or `MM/DD/Y
 | `invoices.csv` | `--invoices-from` / `--invoices-to` (invoice date) | `--invoices-limit N` (invoices, not lines) |
 
 `--limit N` applies to all three files unless a per-file limit is given.
+
+`--items-created-date DATE` writes that date as **Date Created** for every item in
+`items.csv`, instead of each item's QuickBooks creation date. It affects items only.
+`--items-from` / `--items-to` still choose items by their real creation date.
 `--from-date` and `--to-date` still work as aliases for the invoice range. Limits take
 the first N records in QuickBooks' order. Customers or items with no creation date
 recorded are left out whenever a date range is set for that file.
