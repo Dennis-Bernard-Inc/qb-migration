@@ -417,11 +417,15 @@ class Migrator:
                 self._record("Item", key, "matched existing", done[key])
                 self.s.save()
                 continue
+            payload = None
             try:
                 payload = self._item_payload(rec, name, start)
                 created = self.c.create("Item", payload)
             except QBOError as e:
-                self._record("Item", key, "failed", msg=e.summary())
+                msg = e.summary()
+                if payload and "6430" in e.codes:
+                    msg += " | accounts sent: " + self._describe_accounts(payload)
+                self._record("Item", key, "failed", msg=msg)
                 continue
             done[key] = created["Id"]
             if not _is_active(rec.fields):
@@ -429,6 +433,20 @@ class Migrator:
             self._record("Item", key, "created", created["Id"],
                          "" if name == key else f"name set to {name!r}")
             self.s.save()
+
+    def _describe_accounts(self, payload: dict) -> str:
+        """Which accounts an item payload used, as QBO described them when this run began."""
+        by_id = {a["Id"]: a for a in self.accounts().values()}
+        out = []
+        for field, label in (("IncomeAccountRef", "income"), ("ExpenseAccountRef", "expense"),
+                             ("AssetAccountRef", "asset")):
+            ref_id = (payload.get(field) or {}).get("value")
+            if ref_id:
+                a = by_id.get(ref_id, {})
+                out.append(f"{label} {a.get('FullyQualifiedName', a.get('Name', '?'))!r} "
+                           f"(Id {ref_id}, {a.get('AccountType')} / {a.get('AccountSubType')}"
+                           f"{'' if a.get('Active', True) else ', inactive'})")
+        return "; ".join(out)
 
     def _item_payload(self, rec: ItemRec, name: str, start: str) -> dict:
         f = rec.fields
