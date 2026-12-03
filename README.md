@@ -147,7 +147,8 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
   * Sub-accounts stay sub-accounts. QBD types map to the QBO type of the same name,
     with a general detail type (for example Income → *Sales of Product Income*).
     QBO only accepts *Income / Sales of Product Income* as an inventory item's income
-    account and *Other Current Asset / Inventory* as its asset account, so accounts that
+    account, *Other Current Asset / Inventory* as its asset account and *Cost of Goods Sold /
+    Supplies & Materials - COGS* as its expense (COGS) account, so accounts that
     inventory items use are created with those types, and existing ones that have the
     right type but another detail type are changed to it (the report lists each change).
     An existing account of the wrong type is reported, not changed: change its type in QBO

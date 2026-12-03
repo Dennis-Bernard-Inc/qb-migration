@@ -21,8 +21,10 @@ DUPLICATE_NAME = "6240"
 INVENTORY_ACCOUNTS = {
     "account": ("Income", "SalesOfProductIncome"),
     "asset_account": ("Other Current Asset", "Inventory"),
+    "cogs_account": ("Cost of Goods Sold", "SuppliesMaterialsCogs"),
 }
-SUBTYPE_LABELS = {"SalesOfProductIncome": "Sales of Product Income", "Inventory": "Inventory"}
+SUBTYPE_LABELS = {"SalesOfProductIncome": "Sales of Product Income", "Inventory": "Inventory",
+                  "SuppliesMaterialsCogs": "Supplies & Materials - COGS"}
 
 _EMAIL_LABEL = r"[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?"
 EMAIL_RE = re.compile(
@@ -457,7 +459,8 @@ class Migrator:
                                                     self.cfg.asset_account, "inventory asset",
                                                     INVENTORY_ACCOUNTS["asset_account"]),
                 "ExpenseAccountRef": self.account_ref(f.get("cogs_account", ""),
-                                                      self.cfg.expense_account, "COGS"),
+                                                      self.cfg.expense_account, "COGS",
+                                                      INVENTORY_ACCOUNTS["cogs_account"]),
             })
         elif rec.qbo_type == "NonInventory" and f.get("cogs_account"):
             payload["ExpenseAccountRef"] = self.account_ref(f["cogs_account"],
