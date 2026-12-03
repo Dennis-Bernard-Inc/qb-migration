@@ -123,6 +123,58 @@ def cmd_extract(args) -> int:
     return 0
 
 
+def _check_accounts(accts) -> int:
+    """Print what `accounts` would do with each account and list problems. Returns the
+    number of problems (records the `accounts` command would fail on)."""
+    by_name = {a.full_name.lower(): a for a in accts}
+    print(f"Accounts: {len(accts)} ({sum(1 for a in accts if a.parent_full_name)} sub-accounts)")
+    for (qbd, qbo), n in sorted(Counter(
+            (a.qbd_type or "(blank)",
+             a.qbo_type[0] if a.qbo_type else
+             ("SKIP" if sources._norm(a.qbd_type) in sources.ACCOUNT_TYPE_MAP else "UNKNOWN"))
+            for a in accts).items()):
+        print(f"  {qbd:<24} -> {qbo:<24} {n}")
+    problems = 0
+
+    def report(title: str, rows: list[str], is_problem: bool) -> None:
+        nonlocal problems
+        if rows:
+            print(f"  {title}:")
+            for r in rows:
+                print(f"    {r}")
+            if is_problem:
+                problems += len(rows)
+
+    report("unknown account type (the account will fail)",
+           [f"{a.full_name} ({a.qbd_type or 'blank'})" for a in accts
+            if sources._norm(a.qbd_type) not in sources.ACCOUNT_TYPE_MAP], True)
+    report("sub-account without its parent in the file (fails unless the parent is already in QBO)",
+           [a.full_name for a in accts
+            if a.parent_full_name and a.parent_full_name.lower() not in by_name], True)
+    mismatched = []
+    for a in accts:
+        parent = by_name.get((a.parent_full_name or "").lower())
+        if parent and a.qbo_type and parent.qbo_type and a.qbo_type[0] != parent.qbo_type[0]:
+            mismatched.append(f"{a.full_name} ({a.qbd_type}) under {parent.full_name} "
+                              f"({parent.qbd_type})")
+    report("sub-account of a different type than its parent (QBO rejects these)", mismatched, True)
+    seen: Counter = Counter(a.full_name.lower() for a in accts)
+    report("listed more than once (only the first is used)",
+           sorted({a.full_name for a in accts if seen[a.full_name.lower()] > 1}), False)
+    numbers: dict[str, list[str]] = {}
+    for a in accts:
+        num = (a.fields.get("number") or "").strip()
+        if num and a.qbo_type:
+            numbers.setdefault(num, []).append(a.full_name)
+    report("account number used more than once (later ones are created without a number)",
+           [f"{n}: {', '.join(names)}" for n, names in sorted(numbers.items()) if len(names) > 1],
+           False)
+    report("renamed in QBO (names are limited to 100 characters, no double quotes)",
+           [a.full_name for a in accts if a.qbo_type and
+            (len(a.parts[-1]) > 100 or '"' in a.parts[-1])], False)
+    return problems
+
+
 def cmd_validate(args) -> int:
     """Parse the exports offline and report problems before touching QBO."""
     problems = 0
@@ -136,7 +188,7 @@ def cmd_validate(args) -> int:
     if args.accounts:
         accts = sources.read_accounts(Path(args.accounts))
         acct_names = {a.full_name.lower() for a in accts}
-        print(f"Accounts: {len(accts)}")
+        problems += _check_accounts(accts)
     cust_names: set[str] = set()
     item_names: dict[str, str | None] = {}
     if args.customers:

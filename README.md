@@ -106,7 +106,7 @@ the `exports` folder unless you pass a file path. To migrate from another comput
 copy the `exports` folder into that computer's copy of the application.
 
 ```bash
-python -m qbmigrate validate      # offline check of the CSV files
+python -m qbmigrate validate      # offline check of the CSV files (accounts.csv too, if present)
 python -m qbmigrate auth          # opens the browser and asks you to pick the QBO company
 python -m qbmigrate check         # shows company, invoice numbering and inventory settings, and default accounts
 python -m qbmigrate accounts      # creates the accounts items use that QBO doesn't have yet
@@ -149,6 +149,9 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
     Asset accounts used by inventory items, and QBD's Inventory Asset account, get the
     *Inventory* detail type that QBO requires. Accounts Receivable, Accounts Payable and
     non-posting accounts are skipped, because QBO has its own.
+  * `validate` checks `accounts.csv` first: unknown types, sub-accounts without their
+    parent or of a different type than their parent, repeated names and numbers, and
+    names QBO will shorten.
   * Account numbers are kept. If QBO refuses one (account numbers turned off, or the
     number already used), the account is created without it and the report says so.
 * **Invoice numbers** are kept only if *Custom transaction numbers* is on in QBO.
