@@ -180,11 +180,19 @@ class Migrator:
                     self._record("Account", used[name], "failed",
                                  msg="used by items.csv but not in accounts.csv")
 
+        by_id = {a["Id"]: a for a in self.accounts().values()}
         for rec in recs:
             key = rec.full_name
             if key in done:
-                self._count("already migrated")
-                continue
+                acct = by_id.get(done[key])
+                expected = _trim(rec.parts[-1].replace('"', "'"), 100).lower()
+                if acct and acct["Name"].lower() == expected:
+                    self._count("already migrated")
+                    continue
+                # The QBO account this was matched to was renamed or deleted since, e.g. to
+                # make room for the QBD account: match or create it again.
+                del done[key]
+                self._count("matched again")
             kind = _norm(rec.qbd_type)
             mapped = ACCOUNT_TYPE_MAP.get(kind)
             existing = self.accounts().get(key.lower())
