@@ -10,7 +10,7 @@ from __future__ import annotations
 import csv
 import os
 import xml.etree.ElementTree as ET
-from dataclasses import dataclass, field
+from dataclasses import dataclass
 from pathlib import Path
 
 from .qbsdk import QuickBooksDesktop
@@ -45,9 +45,7 @@ INVOICE_HEADERS = [
 ACCOUNT_HEADERS = [
     "Active Status", "Account", "Type", "Accnt. #", "Description", "Parent",
     "Special Account Type", "Balance Total", "Date Created", "Last Modified", "QBD ListID",
-    "Merged From",
 ]
-ITEM_ACCOUNT_COLUMNS = ("Account", "COGS Account", "Asset Account")
 
 # qbXML AccountType -> the name QuickBooks Desktop shows (as in the Account Listing report).
 ACCOUNT_TYPES = {
@@ -291,103 +289,8 @@ class Filter:
 
 
 @dataclass
-class Merge:
-    """Accounts with the same name merged into the one that the most items use."""
-    kept: str                     # full name of the account that is kept (after merging)
-    kept_type: str
-    kept_items: int
-    merged: list[tuple[str, str, int]]   # (full name, type, items using it) of the others
-
-
-def _leaf(full_name: str) -> str:
-    return " ".join(full_name.split(":")[-1].split()).lower()
-
-
-def merge_duplicate_accounts(accounts: list[dict], items: list[dict]
-                             ) -> tuple[list[dict], list[dict], list[Merge]]:
-    """Merge accounts that share a name (ignoring case and parent accounts) into one.
-
-    In each group the account used by the most items supplies the name and type;
-    ties go to the least nested account, then the first in QuickBooks' order. The
-    others are dropped from the accounts and every item that used them is pointed
-    at the kept account. Sub-accounts of a dropped account move under the kept one.
-    Returns (accounts, items, merges); the inputs are not changed.
-    """
-    usage: dict[str, int] = {}
-    for it in items:
-        for name in {(it.get(c) or "").strip().lower() for c in ITEM_ACCOUNT_COLUMNS} - {""}:
-            usage[name] = usage.get(name, 0) + 1
-
-    groups: dict[str, list[tuple[int, dict]]] = {}
-    for pos, a in enumerate(accounts):
-        if a.get("Account"):
-            groups.setdefault(_leaf(a["Account"]), []).append((pos, a))
-
-    replaced: dict[str, str] = {}      # lower full name of dropped account -> kept full name
-    found = []
-    for members in groups.values():
-        if len(members) < 2:
-            continue
-        ranked = sorted(members, key=lambda m: (-usage.get(m[1]["Account"].lower(), 0),
-                                                m[1]["Account"].count(":"), m[0]))
-        kept = ranked[0][1]
-        for _, a in ranked[1:]:
-            replaced[a["Account"].lower()] = kept["Account"]
-        found.append((kept, [a for _, a in ranked[1:]]))
-
-    def resolve(name: str) -> str:
-        # Repeat, because the kept account can itself sit under a dropped parent.
-        for _ in range(25):
-            parts = name.split(":")
-            for n in range(len(parts), 0, -1):
-                target = replaced.get(":".join(parts[:n]).lower())
-                if target is not None:
-                    name = ":".join([target] + parts[n:])
-                    break
-            else:
-                return name
-        return name
-
-    out_accounts, index = [], {}
-    for a in accounts:
-        full = a.get("Account", "")
-        if full.lower() in replaced:
-            continue
-        new = dict(a, Account=resolve(full)) if full else dict(a)
-        if new.get("Account"):
-            new["Parent"] = ":".join(new["Account"].split(":")[:-1])
-        index[full.lower()] = new
-        out_accounts.append(new)
-
-    merges = []
-    for kept, dropped in found:
-        row = index[kept["Account"].lower()]
-        row["Merged From"] = "; ".join(a["Account"] for a in dropped)
-        if any(a.get("Active Status") != "Inactive" for a in dropped):
-            row["Active Status"] = "Active"      # an item may use one of the active ones
-        merges.append(Merge(row["Account"], row.get("Type", ""),
-                            usage.get(kept["Account"].lower(), 0),
-                            [(a["Account"], a.get("Type", ""), usage.get(a["Account"].lower(), 0))
-                             for a in dropped]))
-
-    # Spell every account name in items.csv exactly as in accounts.csv.
-    spelling = {a["Account"].lower(): a["Account"] for a in out_accounts if a.get("Account")}
-    out_items = []
-    for it in items:
-        new = dict(it)
-        for c in ITEM_ACCOUNT_COLUMNS:
-            if new.get(c):
-                name = resolve(new[c].strip())
-                new[c] = spelling.get(name.lower(), name)
-        out_items.append(new)
-    merges.sort(key=lambda m: m.kept.lower())
-    return out_accounts, out_items, merges
-
-
-@dataclass
 class ExtractResult:
     accounts: int = 0
-    merges: list = field(default_factory=list)
     customers: int = 0
     items: int = 0
     invoices: int = 0
@@ -433,60 +336,28 @@ def _list_records(qb: QuickBooksDesktop, request: str, keep, flt: Filter):
             return
 
 
-def _read_accounts(qb: QuickBooksDesktop, progress) -> list[dict]:
+def extract_accounts(qb: QuickBooksDesktop, out_dir: Path, progress=print) -> int:
+    """Write the whole chart of accounts (active and inactive) to accounts.csv."""
+    out_dir.mkdir(parents=True, exist_ok=True)
     progress("Reading the chart of accounts...")
     # AccountQuery doesn't support iterators; QuickBooks returns every account at once.
-    return [account_row(a) for a in qb.query("AccountQuery", "<ActiveStatus>All</ActiveStatus>",
+    rows = (account_row(a) for a in qb.query("AccountQuery", "<ActiveStatus>All</ActiveStatus>",
                                              page_size=None)
-            if a.tag == "AccountRet"]
-
-
-def extract_accounts(qb: QuickBooksDesktop, out_dir: Path, progress=print,
-                     merge_duplicates: bool = False) -> ExtractResult:
-    """Write the whole chart of accounts (active and inactive) to accounts.csv.
-
-    With `merge_duplicates`, accounts with the same name are merged (see
-    merge_duplicate_accounts), counting usage in the items.csv already in `out_dir`,
-    and that items.csv is rewritten to use the merged names.
-    """
-    out_dir.mkdir(parents=True, exist_ok=True)
-    res = ExtractResult()
-    accounts = _read_accounts(qb, progress)
-    items_path = out_dir / "items.csv"
-    if merge_duplicates:
-        items, headers = [], ITEM_HEADERS
-        if items_path.is_file():
-            with items_path.open(newline="", encoding="utf-8-sig") as fh:
-                reader = csv.DictReader(fh)
-                headers = list(reader.fieldnames or ITEM_HEADERS)
-                items = list(reader)
-        else:
-            progress(f"note: no {items_path.name} in {out_dir}; duplicates are merged "
-                     "without knowing which ones items use")
-        accounts, items, res.merges = merge_duplicate_accounts(accounts, items)
-        if items and res.merges:
-            res.items = _write(items_path, headers, items)
-    res.accounts = _write(out_dir / "accounts.csv", ACCOUNT_HEADERS, accounts)
-    return res
+            if a.tag == "AccountRet")
+    return _write(out_dir / "accounts.csv", ACCOUNT_HEADERS, rows)
 
 
 def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = None,
             items: Filter | None = None, invoices: Filter | None = None,
             paid_status: str = "All", progress=print,
-            items_overwrite_date: str | None = None,
-            merge_duplicates: bool = False) -> ExtractResult:
+            items_overwrite_date: str | None = None) -> ExtractResult:
     """`items_overwrite_date` (YYYY-MM-DD), if given, replaces the Date Created value
     written to items.csv for every item. Item date filters still use each item's
-    real QuickBooks Desktop creation date.
-
-    `merge_duplicates` merges accounts with the same name into the one the most
-    extracted items use, in both accounts.csv and items.csv."""
+    real QuickBooks Desktop creation date."""
     customers, items, invoices = customers or Filter(), items or Filter(), invoices or Filter()
     out_dir.mkdir(parents=True, exist_ok=True)
     res = ExtractResult()
-    accounts = _read_accounts(qb, progress)
-    if not merge_duplicates:
-        res.accounts = _write(out_dir / "accounts.csv", ACCOUNT_HEADERS, accounts)
+    res.accounts = extract_accounts(qb, out_dir, progress)
     customer_names: set[str] = set()
     item_names: set[str] = set()
 
@@ -509,13 +380,7 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
                 row["Date Created"] = items_overwrite_date
             item_names.add(row["Item"])
             yield row
-    if merge_duplicates:
-        # Which duplicate wins depends on the items, so both files are written together.
-        accounts, item_list, res.merges = merge_duplicate_accounts(accounts, list(item_rows()))
-        res.accounts = _write(out_dir / "accounts.csv", ACCOUNT_HEADERS, accounts)
-        res.items = _write(out_dir / "items.csv", ITEM_HEADERS, item_list)
-    else:
-        res.items = _write(out_dir / "items.csv", ITEM_HEADERS, item_rows())
+    res.items = _write(out_dir / "items.csv", ITEM_HEADERS, item_rows())
 
     progress(f"Reading invoices ({invoices.describe('dated')})...")
     body = ""

@@ -44,20 +44,6 @@ def _positive_int(value: str) -> int:
     return n
 
 
-def _print_merges(merges, requested: bool) -> None:
-    if not requested:
-        return
-    if not merges:
-        print("  No accounts share a name; nothing was merged.")
-        return
-    print(f"  Merged {len(merges)} account name(s) used more than once (the account most "
-          "items use is kept, with its type; items.csv points at it):")
-    for m in merges:
-        print(f"    {m.kept} ({m.kept_type}, {m.kept_items} item(s)) kept; merged in:")
-        for name, kind, n in m.merged:
-            print(f"      {name} ({kind}, {n} item(s))")
-
-
 def cmd_extract(args) -> int:
     """Pull the chart of accounts, customers, items and invoices out of QuickBooks Desktop
     into CSV files."""
@@ -77,12 +63,8 @@ def cmd_extract(args) -> int:
         filters[name] = Filter(start, end, limit)
     print("Extracting:")
     print("  accounts:  the whole chart of accounts")
-    if args.merge_duplicate_accounts:
-        print("  merging accounts that share a name into the one the most items use")
     if args.accounts_only:
-        print("  (accounts only: customers.csv and invoices.csv are left as they are"
-              + ("; items.csv only gets the merged account names)"
-                 if args.merge_duplicate_accounts else ", and so is items.csv)"))
+        print("  (accounts only: customers.csv, items.csv and invoices.csv are left as they are)")
     else:
         print(f"  customers: {filters['customers'].describe('created')}")
         print(f"  items:     {filters['items'].describe('created')}"
@@ -95,19 +77,14 @@ def cmd_extract(args) -> int:
         with qb:
             print(f"  connected (qbXML {qb.version})")
             if args.accounts_only:
-                res = extract_accounts(qb, out, progress=lambda m: print("  " + m),
-                                       merge_duplicates=args.merge_duplicate_accounts)
+                n = extract_accounts(qb, out, progress=lambda m: print("  " + m))
                 print(f"Wrote to {out}:")
-                print(f"  accounts.csv   {res.accounts} accounts")
-                if res.items:
-                    print(f"  items.csv      {res.items} items, account names updated")
-                _print_merges(res.merges, args.merge_duplicate_accounts)
-                print("Next: python -m qbmigrate validate, then accounts (after auth)")
+                print(f"  accounts.csv   {n} accounts")
+                print("Next: python -m qbmigrate accounts   (after auth)")
                 return 0
             res = extract(qb, out, filters["customers"], filters["items"], filters["invoices"],
                           paid, progress=lambda m: print("  " + m),
-                          items_overwrite_date=args.items_overwrite_date,
-                          merge_duplicates=args.merge_duplicate_accounts)
+                          items_overwrite_date=args.items_overwrite_date)
     except SDKError as e:
         print(f"QuickBooks Desktop error: {e}")
         if qb.last_request and e.request_rejected:
@@ -133,7 +110,6 @@ def cmd_extract(args) -> int:
     if res.invalid_chars_removed:
         print(f"  note: removed {res.invalid_chars_removed} invalid control character(s) from the "
               "QuickBooks data (usually pasted into notes or addresses); the rest of each field is kept")
-    _print_merges(res.merges, args.merge_duplicate_accounts)
     gaps = []
     if res.invoices_missing_customer:
         gaps.append(f"{res.invoices_missing_customer} invoice(s) are for customers")
@@ -435,7 +411,6 @@ def main_help() -> str:
     lines += [
         "Common options:",
         "  extract    --invoices all|open|paid   --limit N   --accounts-only",
-        "             --merge-duplicate-accounts",
         "             --customers-from / --customers-to / --customers-limit",
         "             --items-from / --items-to / --items-limit / --items-overwrite-date",
         "             --invoices-from / --invoices-to / --invoices-limit",
@@ -504,11 +479,6 @@ def main() -> int:
                                 "Items only; --items-from/--items-to still use the real date")
     s.add_argument("--accounts-only", action="store_true",
                    help="write only accounts.csv and leave the other CSV files as they are")
-    s.add_argument("--merge-duplicate-accounts", action="store_true",
-                   help="merge accounts that have the same name (under any parent) into the "
-                        "one the most items use, keeping its name and type, and point the "
-                        "items in items.csv at it. With --accounts-only, the existing "
-                        "items.csv is updated")
     s.add_argument("--mode", choices=["any", "single", "multi"], default="any",
                    help="company file open mode (default: whatever is already open)")
     s.add_argument("--qbxml-version", help="force a qbXML version, e.g. 13.0 (default: newest supported)")

@@ -49,20 +49,7 @@ python -m qbmigrate extract --invoices open    # only unpaid invoices (see "Know
 python -m qbmigrate extract --invoices-from 01/01/2025 --invoices-to 11/30/2026
 python -m qbmigrate extract --limit 25         # a small sample of each file, for a trial run
 python -m qbmigrate extract --accounts-only    # only accounts.csv; the other files are left alone
-python -m qbmigrate extract --accounts-only --merge-duplicate-accounts
 ```
-
-**Merging accounts with the same name.** `--merge-duplicate-accounts` treats accounts
-with the same name as one account, whatever their parent and ignoring case (for
-example `Shipping & Handling` and `Inventory:Shipping & Handling`). In each group the
-account that the most items use is kept, with its full name and type (ties go to the
-least nested account, then the first in QuickBooks' order). The others are left out of
-`accounts.csv`, items that used them are pointed at the kept account in `items.csv`, and
-their sub-accounts move under the kept account. The kept account's *Merged From* column
-lists what was merged into it, and `extract` prints every merge. Usage is counted in the
-items being extracted; with `--accounts-only`, in the `items.csv` already in the exports
-folder, which is then updated. Run `validate` afterwards: a moved sub-account whose type
-differs from its new parent is flagged there.
 
 **Filters.** Each file has its own date range and limit. With no filters, everything
 is extracted. Dates are inclusive and can be written as `YYYY-MM-DD` or `MM/DD/YYYY`.
