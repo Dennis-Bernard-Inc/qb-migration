@@ -190,12 +190,15 @@ class Migrator:
             key = rec.full_name
             if key in done:
                 acct = by_id.get(done[key])
-                expected = _trim(rec.parts[-1].replace('"', "'"), 100).lower()
-                if acct and acct["Name"].lower() == expected:
+                expected = _trim(rec.parts[-1].replace('"', "'"), 100)
+                full = (acct or {}).get("FullyQualifiedName", (acct or {}).get("Name", ""))
+                if acct and (full.lower() == key.lower() or (
+                        expected != rec.parts[-1] and acct["Name"].lower() == expected.lower())):
                     self._count("already migrated")
                     continue
-                # The QBO account this was matched to was renamed or deleted since, e.g. to
-                # make room for the QBD account: match or create it again.
+                # The QBO account this was matched to was renamed or deleted since (e.g. to
+                # make room for the QBD account), or an earlier version matched it on its
+                # short name to an account under another parent: match or create it again.
                 del done[key]
                 self._count("matched again")
             kind = _norm(rec.qbd_type)
