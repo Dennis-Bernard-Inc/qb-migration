@@ -115,10 +115,15 @@ class Migrator:
         return self._terms.get(name.lower())
 
     def accounts(self) -> dict[str, dict]:
+        """QBO accounts by lower-case full name ("Parent:Sub-account").
+
+        Only full names are used, never the short name alone: accounts with the same
+        name can exist under different parents, often with different types, and a
+        short-name match could pick the wrong one.
+        """
         if self._accounts is None:
             self._accounts = {}
             for a in self.c.query("SELECT * FROM Account WHERE Active IN (true, false)"):
-                self._accounts.setdefault(a["Name"].lower(), a)
                 self._accounts.setdefault(a.get("FullyQualifiedName", a["Name"]).lower(), a)
         return self._accounts
 
@@ -262,8 +267,8 @@ class Migrator:
                 self._record("Account", key, "failed", msg=e.summary())
                 continue
             done[key] = created["Id"]
-            self.accounts()[key.lower()] = created
-            self.accounts().setdefault(name.lower(), created)
+            self.accounts()[key.lower()] = created     # the QBD name, even if QBO changed it
+            self.accounts().setdefault((created.get("FullyQualifiedName") or key).lower(), created)
             if everything and not _is_active(f) and key.lower() not in used:
                 self.s["deactivate"][f"Account:{created['Id']}"] = key
             self._record("Account", key, "created", created["Id"], "; ".join(notes))

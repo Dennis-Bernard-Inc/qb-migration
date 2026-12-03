@@ -135,8 +135,10 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
   not migrated, and their invoice lines are dropped.
 * **Sub-items** `Parent:Child` become `Parent - Child`, because QBO item names can't
   contain `:`.
-* **Accounts:** the QBD account on each item is used when an account of that name
-  exists in QBO. Otherwise the `QBO_*_ACCOUNT` defaults apply. Run `accounts` before
+* **Accounts:** the QBD account on each item is used when an account with the same
+  full name (`Parent:Sub-account`) exists in QBO. Short names alone are never matched,
+  so accounts that share a name under different parents, even with different types,
+  stay separate. Otherwise the `QBO_*_ACCOUNT` defaults apply. Run `accounts` before
   `items` to create the missing ones from `accounts.csv`:
   * By default it creates only the accounts that `items.csv` uses (income, COGS and
     asset accounts of items that migrate), plus their parent accounts. `--all` creates
