@@ -146,8 +146,13 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
     duplicated. The report notes when its QBO type differs from the QBD type.
   * Sub-accounts stay sub-accounts. QBD types map to the QBO type of the same name,
     with a general detail type (for example Income → *Sales of Product Income*).
-    Asset accounts used by inventory items, and QBD's Inventory Asset account, get the
-    *Inventory* detail type that QBO requires. Accounts Receivable, Accounts Payable and
+    QBO only accepts *Income / Sales of Product Income* as an inventory item's income
+    account and *Other Current Asset / Inventory* as its asset account, so accounts that
+    inventory items use are created with those types, and existing ones that have the
+    right type but another detail type are changed to it (the report lists each change).
+    An existing account of the wrong type is reported, not changed: change its type in QBO
+    or point the items at another account. QBD's Inventory Asset account also gets the
+    *Inventory* detail type. Accounts Receivable, Accounts Payable and
     non-posting accounts are skipped, because QBO has its own.
   * `validate` checks `accounts.csv` first: unknown types, sub-accounts without their
     parent or of a different type than their parent, repeated names and numbers, and
