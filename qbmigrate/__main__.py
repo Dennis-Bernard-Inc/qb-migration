@@ -45,8 +45,9 @@ def _positive_int(value: str) -> int:
 
 
 def cmd_extract(args) -> int:
-    """Pull customers, items and invoices out of QuickBooks Desktop into CSV files."""
-    from .extract import Filter, extract
+    """Pull the chart of accounts, customers, items and invoices out of QuickBooks Desktop
+    into CSV files."""
+    from .extract import Filter, extract, extract_accounts
     from .qbsdk import OPEN_DO_NOT_CARE, OPEN_MULTI_USER, OPEN_SINGLE_USER, QuickBooksDesktop, SDKError
 
     out = Path(args.output_dir) if args.output_dir else default_extract_dir()
@@ -61,15 +62,26 @@ def cmd_extract(args) -> int:
         limit = getattr(args, f"{name}_limit") or args.limit
         filters[name] = Filter(start, end, limit)
     print("Extracting:")
-    print(f"  customers: {filters['customers'].describe('created')}")
-    print(f"  items:     {filters['items'].describe('created')}"
-          + (f"; Date Created written as {args.items_overwrite_date}" if args.items_overwrite_date else ""))
-    print(f"  invoices:  {args.invoices}, {filters['invoices'].describe('dated')}")
+    print("  accounts:  the whole chart of accounts")
+    if args.accounts_only:
+        print("  (accounts only: customers.csv, items.csv and invoices.csv are left as they are)")
+    else:
+        print(f"  customers: {filters['customers'].describe('created')}")
+        print(f"  items:     {filters['items'].describe('created')}"
+              + (f"; Date Created written as {args.items_overwrite_date}"
+                 if args.items_overwrite_date else ""))
+        print(f"  invoices:  {args.invoices}, {filters['invoices'].describe('dated')}")
     print(f"Connecting to QuickBooks Desktop ({args.company_file or 'the company file open now'})...")
     qb = QuickBooksDesktop(args.company_file or "", mode, args.qbxml_version)
     try:
         with qb:
             print(f"  connected (qbXML {qb.version})")
+            if args.accounts_only:
+                n = extract_accounts(qb, out, progress=lambda m: print("  " + m))
+                print(f"Wrote to {out}:")
+                print(f"  accounts.csv   {n} accounts")
+                print("Next: python -m qbmigrate accounts   (after auth)")
+                return 0
             res = extract(qb, out, filters["customers"], filters["items"], filters["invoices"],
                           paid, progress=lambda m: print("  " + m),
                           items_overwrite_date=args.items_overwrite_date)
@@ -86,6 +98,7 @@ def cmd_extract(args) -> int:
                   "python -m qbmigrate extract --qbxml-version 13.0")
         return 1
     print(f"Wrote to {out}:")
+    print(f"  accounts.csv   {res.accounts} accounts")
     print(f"  customers.csv  {res.customers} customers and jobs")
     print(f"  items.csv      {res.items} items")
     print(f"  invoices.csv   {res.invoices} invoices, {res.invoice_lines} lines")
@@ -113,10 +126,17 @@ def cmd_extract(args) -> int:
 def cmd_validate(args) -> int:
     """Parse the exports offline and report problems before touching QBO."""
     problems = 0
-    if not (args.customers or args.items or args.invoices):
+    if not (args.customers or args.items or args.invoices or args.accounts):
         args.customers, args.items, args.invoices = (str(_file(None, n)) for n in
                                                      ("customers.csv", "items.csv", "invoices.csv"))
+        if _file(None, "accounts.csv").is_file():   # optional: older extracts don't have it
+            args.accounts = str(_file(None, "accounts.csv"))
         print(f"Checking files in {default_extract_dir()}")
+    acct_names: set[str] = set()
+    if args.accounts:
+        accts = sources.read_accounts(Path(args.accounts))
+        acct_names = {a.full_name.lower() for a in accts}
+        print(f"Accounts: {len(accts)}")
     cust_names: set[str] = set()
     item_names: dict[str, str | None] = {}
     if args.customers:
@@ -137,6 +157,16 @@ def cmd_validate(args) -> int:
         items = sources.read_items(Path(args.items))
         item_names = {i.full_name: i.qbo_type for i in items}
         print(f"Items: {len(items)}")
+        if acct_names:
+            missing = sorted({(i.fields.get(c) or "").strip() for i in items if i.qbo_type
+                              for c in ("account", "cogs_account", "asset_account")}
+                             - {""}, key=str.lower)
+            missing = [m for m in missing if m.lower() not in acct_names]
+            if missing:
+                print(f"  {len(missing)} account(s) used by items are not in the accounts file "
+                      "(fine if they already exist in QBO):")
+                for m in missing:
+                    print(f"    {m}")
         for (qbd, qbo), n in sorted(Counter((i.qbd_type or "(blank)", i.qbo_type or "SKIP")
                                             for i in items).items()):
             print(f"  {qbd:<22} -> {qbo:<13} {n}")
@@ -205,6 +235,25 @@ def _run(fn) -> int:
     return 1 if m.counts.get("failed") else 0
 
 
+def cmd_accounts(args) -> int:
+    recs = sources.read_accounts(_file(args.file, "accounts.csv"))
+    items = None
+    items_path = _file(args.items, "items.csv")
+    if items_path.is_file():
+        items = sources.read_items(items_path)
+    elif not args.all:
+        print(f"File not found: {items_path}\n"
+              "Without items.csv there is no way to tell which accounts the items use. "
+              "Pass --items PATH, or --all to create the whole chart of accounts.")
+        return 2
+    if args.all:
+        print(f"Creating the accounts in accounts.csv ({len(recs)}) that QBO doesn't have...")
+    else:
+        print(f"Creating the accounts that items.csv uses, from accounts.csv ({len(recs)} "
+              "accounts), that QBO doesn't have...")
+    return _run(lambda m: m.migrate_accounts(recs, items, everything=args.all))
+
+
 def cmd_customers(args) -> int:
     recs = sources.read_customers(_file(args.file, "customers.csv"))
     print(f"Migrating {len(recs)} customers...")
@@ -237,7 +286,15 @@ def cmd_all(args) -> int:
     for w in warnings:
         print(f"  {w}")
 
+    accts_path = _file(args.accounts, "accounts.csv")
+    accts = sources.read_accounts(accts_path) if accts_path.is_file() else None
+    if accts is None:
+        print(f"  note: no {accts_path.name}; accounts the items use must already exist in QBO")
+
     def go(m):
+        if accts is not None:
+            print(f"Accounts used by items ({len(accts)} in accounts.csv)...")
+            m.migrate_accounts(accts, items)
         print(f"Customers ({len(custs)})...")
         m.migrate_customers(custs)
         print(f"Items ({len(items)})...")
@@ -254,26 +311,30 @@ PROG = "python -m qbmigrate"
 # One-line description of each command, in workflow order. Used for the main
 # help screen and as each command's own description.
 COMMANDS = {
-    "extract": "Pull customers, items and invoices from QuickBooks Desktop into CSV files "
-               "in the exports folder (Windows, with QuickBooks Desktop open).",
+    "extract": "Pull the chart of accounts, customers, items and invoices from QuickBooks "
+               "Desktop into CSV files in the exports folder (Windows, with QuickBooks "
+               "Desktop open).",
     "validate": "Check the CSV files offline and list problems before migrating.",
     "auth": "Sign in to QuickBooks Online and choose the company to migrate into "
             "(opens a browser).",
     "check": "Show the connected company and the QuickBooks Online settings the migration "
              "relies on.",
+    "accounts": "Create the accounts that items use (or, with --all, the whole chart of "
+                "accounts) where QuickBooks Online doesn't have them yet.",
     "customers": "Migrate customers and jobs.",
     "items": "Migrate products and services.",
     "invoices": "Migrate invoices (run customers and items first).",
-    "finalize": "Mark customers and items that were inactive in QuickBooks Desktop as "
-                "inactive in QuickBooks Online.",
-    "all": "Run customers, items, invoices and finalize in one go.",
+    "finalize": "Mark customers, items and accounts that were inactive in QuickBooks "
+                "Desktop as inactive in QuickBooks Online.",
+    "all": "Run accounts, customers, items, invoices and finalize in one go.",
 }
 
 STEPS = [
     ("1. On the QuickBooks Desktop computer", ["extract"]),
     ("2. Check the extracted files", ["validate"]),
     ("3. Connect to QuickBooks Online", ["auth", "check"]),
-    ("4. Migrate, in this order", ["customers", "items", "invoices", "finalize", "all"]),
+    ("4. Migrate, in this order", ["accounts", "customers", "items", "invoices", "finalize",
+                                   "all"]),
 ]
 
 
@@ -297,10 +358,11 @@ def main_help() -> str:
         lines.append("")
     lines += [
         "Common options:",
-        "  extract    --invoices all|open|paid   --limit N",
+        "  extract    --invoices all|open|paid   --limit N   --accounts-only",
         "             --customers-from / --customers-to / --customers-limit",
         "             --items-from / --items-to / --items-limit / --items-overwrite-date",
         "             --invoices-from / --invoices-to / --invoices-limit",
+        "  accounts   --all (whole chart of accounts, not just the ones items use)",
         "  invoices   --limit N (trial run)      --negate-amounts",
         "",
         "Files:",
@@ -311,7 +373,9 @@ def main_help() -> str:
         "Examples:",
         f"  {PROG} extract --invoices open",
         f"  {PROG} extract --limit 25",
+        f"  {PROG} extract --accounts-only",
         f"  {PROG} validate",
+        f"  {PROG} accounts",
         f"  {PROG} invoices --limit 5",
         f"  {PROG} extract -h",
     ]
@@ -361,18 +425,30 @@ def main() -> int:
                            help="write this date as Date Created for every item in items.csv, "
                                 "instead of the QuickBooks creation date (YYYY-MM-DD or MM/DD/YYYY). "
                                 "Items only; --items-from/--items-to still use the real date")
+    s.add_argument("--accounts-only", action="store_true",
+                   help="write only accounts.csv and leave the other CSV files as they are")
     s.add_argument("--mode", choices=["any", "single", "multi"], default="any",
                    help="company file open mode (default: whatever is already open)")
     s.add_argument("--qbxml-version", help="force a qbXML version, e.g. 13.0 (default: newest supported)")
     s.set_defaults(fn=cmd_extract)
 
     s = command("validate")
+    s.add_argument("--accounts", help="default: exports\\accounts.csv in the application folder, "
+                                      "if it exists")
     s.add_argument("--customers", help="default: exports\\customers.csv in the application folder")
     s.add_argument("--items", help="default: exports\\items.csv in the application folder")
     s.add_argument("--invoices", help="default: exports\\invoices.csv in the application folder")
     s.add_argument("--negate-amounts", action="store_true",
                    help="flip invoice line amount signs (for reports that show income as negative)")
     s.set_defaults(fn=cmd_validate)
+
+    s = command("accounts")
+    s.add_argument("file", nargs="?", help="default: exports\\accounts.csv in the application folder")
+    s.add_argument("--items", help="items file whose accounts are created "
+                                   "(default: exports\\items.csv in the application folder)")
+    s.add_argument("--all", action="store_true",
+                   help="create every account in accounts.csv, not only the ones items use")
+    s.set_defaults(fn=cmd_accounts)
 
     s = command("customers")
     s.add_argument("file", nargs="?", help="default: exports\\customers.csv in the application folder")
@@ -394,6 +470,7 @@ def main() -> int:
     s.set_defaults(fn=cmd_finalize)
 
     s = command("all")
+    s.add_argument("--accounts", help="default: exports\\accounts.csv in the application folder")
     s.add_argument("--customers", help="default: exports\\customers.csv in the application folder")
     s.add_argument("--items", help="default: exports\\items.csv in the application folder")
     s.add_argument("--invoices", help="default: exports\\invoices.csv in the application folder")

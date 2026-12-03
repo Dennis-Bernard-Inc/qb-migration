@@ -181,15 +181,18 @@ class QuickBooksDesktop:
             raise SDKError(f"{name}: QuickBooks returned a response that isn't valid XML ({e}). "
                            "This comes from the company data, not the request.") from e
 
-    def query(self, request: str, body: str = "", page_size: int = 500) -> Iterator[ET.Element]:
+    def query(self, request: str, body: str = "", page_size: int | None = 500) -> Iterator[ET.Element]:
         """Yield every *Ret element for a query, paging with qbXML iterators.
 
         `request` is the element name without the Rq suffix, e.g. "CustomerQuery".
+        `page_size=None` sends one request without an iterator, for queries that
+        don't support iterators (AccountQuery); QuickBooks then returns everything.
         """
-        iterator_attr = 'iterator="Start"'
+        iterator_attr = 'iterator="Start"' if page_size else ""
         while True:
+            paging = f"<MaxReturned>{page_size}</MaxReturned>" if page_size else ""
             xml = _envelope(self.version, f'<{request}Rq requestID="1" {iterator_attr}>'
-                                          f'<MaxReturned>{page_size}</MaxReturned>{body}'
+                                          f'{paging}{body}'
                                           f'</{request}Rq>')
             rs = self._send(xml, request).find(f".//{request}Rs")
             if rs is None:
@@ -200,6 +203,8 @@ class QuickBooksDesktop:
             if code != "0" and rs.get("statusSeverity") == "Error":
                 raise SDKError(f"{request} failed [{code}]: {rs.get('statusMessage')}")
             yield from list(rs)
+            if not page_size:
+                return
             remaining = int(rs.get("iteratorRemainingCount", "0") or 0)
             if remaining <= 0:
                 return

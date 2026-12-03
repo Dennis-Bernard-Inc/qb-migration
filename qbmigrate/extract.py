@@ -1,8 +1,9 @@
-"""Pull Customers, Items and Invoices out of QuickBooks Desktop into CSV files.
+"""Pull Customers, Items, Invoices and the chart of accounts out of QuickBooks Desktop
+into CSV files.
 
 The CSV headers match the QuickBooks Desktop export headers that
 `qbmigrate.sources` already understands, so the files feed straight into
-`validate`, `customers`, `items` and `invoices`.
+`validate`, `accounts`, `customers`, `items` and `invoices`.
 """
 from __future__ import annotations
 
@@ -40,6 +41,31 @@ INVOICE_HEADERS = [
     "Amount", "Sales Tax Code", "Due Date", "Terms", "P.O. #", "Ship Date",
     "Paid", "Open Balance", "Invoice Sales Tax", "QBD TxnID",
 ]
+
+ACCOUNT_HEADERS = [
+    "Active Status", "Account", "Type", "Accnt. #", "Description", "Parent",
+    "Special Account Type", "Balance Total", "Date Created", "Last Modified", "QBD ListID",
+]
+
+# qbXML AccountType -> the name QuickBooks Desktop shows (as in the Account Listing report).
+ACCOUNT_TYPES = {
+    "AccountsPayable": "Accounts Payable",
+    "AccountsReceivable": "Accounts Receivable",
+    "Bank": "Bank",
+    "CostOfGoodsSold": "Cost of Goods Sold",
+    "CreditCard": "Credit Card",
+    "Equity": "Equity",
+    "Expense": "Expense",
+    "FixedAsset": "Fixed Asset",
+    "Income": "Income",
+    "LongTermLiability": "Long Term Liability",
+    "NonPosting": "Non-Posting",
+    "OtherAsset": "Other Asset",
+    "OtherCurrentAsset": "Other Current Asset",
+    "OtherCurrentLiability": "Other Current Liability",
+    "OtherExpense": "Other Expense",
+    "OtherIncome": "Other Income",
+}
 
 ITEM_TYPES = {
     "ItemServiceRet": "Service",
@@ -131,6 +157,23 @@ def customer_row(c: ET.Element) -> dict:
     row.update(addr(c.find("BillAddress"), "Bill to"))
     row.update(addr(c.find("ShipAddress"), "Ship to"))
     return row
+
+
+def account_row(a: ET.Element) -> dict:
+    kind = t(a, "AccountType")
+    return {
+        "Active Status": active(a),
+        "Account": t(a, "FullName") or t(a, "Name"),
+        "Type": ACCOUNT_TYPES.get(kind, kind),
+        "Accnt. #": t(a, "AccountNumber"),
+        "Description": t(a, "Desc"),
+        "Parent": ref(a, "ParentRef"),
+        "Special Account Type": t(a, "SpecialAccountType"),
+        "Balance Total": t(a, "TotalBalance") or t(a, "Balance"),
+        "Date Created": stamp(a, "TimeCreated"),
+        "Last Modified": stamp(a, "TimeModified"),
+        "QBD ListID": t(a, "ListID"),
+    }
 
 
 def item_row(i: ET.Element) -> dict:
@@ -247,6 +290,7 @@ class Filter:
 
 @dataclass
 class ExtractResult:
+    accounts: int = 0
     customers: int = 0
     items: int = 0
     invoices: int = 0
@@ -292,6 +336,17 @@ def _list_records(qb: QuickBooksDesktop, request: str, keep, flt: Filter):
             return
 
 
+def extract_accounts(qb: QuickBooksDesktop, out_dir: Path, progress=print) -> int:
+    """Write the whole chart of accounts (active and inactive) to accounts.csv."""
+    out_dir.mkdir(parents=True, exist_ok=True)
+    progress("Reading the chart of accounts...")
+    # AccountQuery doesn't support iterators; QuickBooks returns every account at once.
+    rows = (account_row(a) for a in qb.query("AccountQuery", "<ActiveStatus>All</ActiveStatus>",
+                                             page_size=None)
+            if a.tag == "AccountRet")
+    return _write(out_dir / "accounts.csv", ACCOUNT_HEADERS, rows)
+
+
 def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = None,
             items: Filter | None = None, invoices: Filter | None = None,
             paid_status: str = "All", progress=print,
@@ -302,6 +357,7 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
     customers, items, invoices = customers or Filter(), items or Filter(), invoices or Filter()
     out_dir.mkdir(parents=True, exist_ok=True)
     res = ExtractResult()
+    res.accounts = extract_accounts(qb, out_dir, progress)
     customer_names: set[str] = set()
     item_names: set[str] = set()
 

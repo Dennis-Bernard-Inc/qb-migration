@@ -1,6 +1,7 @@
 # DB Pro Accounting Migration
 
-Moves **Customers (including jobs)**, **Products & Services** and **Invoices** from
+Moves **Customers (including jobs)**, **Products & Services** and **Invoices** (plus the
+accounts the items use) from
 QuickBooks Desktop Enterprise into QuickBooks Online. It extracts CSV files from Desktop
 with the QuickBooks SDK, then loads them through the QuickBooks Online Accounting API.
 
@@ -29,7 +30,7 @@ options for one command.
 ## 2. Extract from QuickBooks Desktop Enterprise
 
 `extract` reads the company file through the QuickBooks SDK and writes
-`customers.csv`, `items.csv` and `invoices.csv` to the **`exports`** folder inside this
+`accounts.csv`, `customers.csv`, `items.csv` and `invoices.csv` to the **`exports`** folder inside this
 application folder (`qb-migration\exports\`). The folder is git-ignored, so customer
 data is never committed.
 Run it on the Windows computer where QuickBooks Desktop is installed:
@@ -47,6 +48,7 @@ python -m qbmigrate extract                    # everything (the default)
 python -m qbmigrate extract --invoices open    # only unpaid invoices (see "Known limits")
 python -m qbmigrate extract --invoices-from 01/01/2025 --invoices-to 11/30/2026
 python -m qbmigrate extract --limit 25         # a small sample of each file, for a trial run
+python -m qbmigrate extract --accounts-only    # only accounts.csv; the other files are left alone
 ```
 
 **Filters.** Each file has its own date range and limit. With no filters, everything
@@ -77,6 +79,9 @@ supports).
 
 What's extracted:
 
+* **The chart of accounts**, active and inactive, every time (the filters don't apply).
+  Columns: active status, full name (`Parent:Sub-account`), type, account number,
+  description, parent, special account type, balance, dates and ListID.
 * **Customers and jobs**, active and inactive, as `Customer:Job` full names, with
   contacts, addresses, terms, notes and balances.
 * **Items** of every type, with accounts, prices, costs and quantity on hand.
@@ -89,13 +94,14 @@ request processor. Many QuickBooks versions ship it as 32-bit only: install the
 32-bit build of Python (or the QuickBooks SDK) and try again.
 
 **Manual alternative:** you can also export the files by hand from Desktop and save
-them in the same folder. Use *Customer Center → Excel → Export Customer List*,
+them in the same folder. Use *Reports → List → Account Listing → Excel → CSV* (saved as
+`accounts.csv`), *Customer Center → Excel → Export Customer List*,
 *Item List → Excel → Export all Items*, and a *Transaction Detail* report filtered to
 invoices (*Detail Level = All except summary*).
 
 ## 3. Migrate to QuickBooks Online
 
-This step can run on any computer that has the three CSV files. The commands read from
+This step can run on any computer that has the CSV files. The commands read from
 the `exports` folder unless you pass a file path. To migrate from another computer,
 copy the `exports` folder into that computer's copy of the application.
 
@@ -103,6 +109,7 @@ copy the `exports` folder into that computer's copy of the application.
 python -m qbmigrate validate      # offline check of the CSV files
 python -m qbmigrate auth          # opens the browser and asks you to pick the QBO company
 python -m qbmigrate check         # shows company, invoice numbering and inventory settings, and default accounts
+python -m qbmigrate accounts      # creates the accounts items use that QBO doesn't have yet
 python -m qbmigrate customers
 python -m qbmigrate items --inventory-start-date 2026-11-30
 python -m qbmigrate invoices --limit 5   # trial run, check them in QBO
@@ -129,7 +136,21 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
 * **Sub-items** `Parent:Child` become `Parent - Child`, because QBO item names can't
   contain `:`.
 * **Accounts:** the QBD account on each item is used when an account of that name
-  exists in QBO. Otherwise the `QBO_*_ACCOUNT` defaults apply.
+  exists in QBO. Otherwise the `QBO_*_ACCOUNT` defaults apply. Run `accounts` before
+  `items` to create the missing ones from `accounts.csv`:
+  * By default it creates only the accounts that `items.csv` uses (income, COGS and
+    asset accounts of items that migrate), plus their parent accounts. `--all` creates
+    the whole chart of accounts; accounts inactive in QBD are then made inactive by
+    `finalize`, unless items use them.
+  * An account that already exists in QBO under the same full name is matched, not
+    duplicated. The report notes when its QBO type differs from the QBD type.
+  * Sub-accounts stay sub-accounts. QBD types map to the QBO type of the same name,
+    with a general detail type (for example Income → *Sales of Product Income*).
+    Asset accounts used by inventory items, and QBD's Inventory Asset account, get the
+    *Inventory* detail type that QBO requires. Accounts Receivable, Accounts Payable and
+    non-posting accounts are skipped, because QBO has its own.
+  * Account numbers are kept. If QBO refuses one (account numbers turned off, or the
+    number already used), the account is created without it and the report says so.
 * **Invoice numbers** are kept only if *Custom transaction numbers* is on in QBO.
   The original number is always written to the invoice's private note.
 * **Sales tax:** QBD tax lines are dropped and QBO calculates tax from each line's

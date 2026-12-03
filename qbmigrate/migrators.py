@@ -1,4 +1,4 @@
-"""Customer, Item (product/service) and Invoice migration into QuickBooks Online.
+"""Account, Customer, Item (product/service) and Invoice migration into QuickBooks Online.
 
 Every run is idempotent: records already in the state file, or already present
 in QBO under the same name / invoice number, are not created again.
@@ -11,7 +11,8 @@ from decimal import Decimal
 
 from .client import QBOClient, QBOError, q
 from .config import Config
-from .sources import CustomerRec, InvoiceRec, ItemRec, _norm, money
+from .sources import (ACCOUNT_TYPE_MAP, AccountRec, CustomerRec, InvoiceRec, ItemRec, _norm,
+                      money)
 from .state import State
 
 DUPLICATE_NAME = "6240"
@@ -116,8 +117,117 @@ class Migrator:
         acct = self.accounts().get((preferred or "").lower()) or self.accounts().get(fallback.lower())
         if not acct:
             raise QBOError(400, f"No {label} account named {preferred or fallback!r} in QBO; "
-                                f"create it or set the matching QBO_*_ACCOUNT variable.")
+                                f"run `python -m qbmigrate accounts` to create the accounts "
+                                f"from accounts.csv, create it yourself, or set the matching "
+                                f"QBO_*_ACCOUNT variable.")
         return {"value": acct["Id"]}
+
+    # --- accounts -------------------------------------------------------------
+    def migrate_accounts(self, recs: list[AccountRec], items: list[ItemRec] | None = None,
+                         everything: bool = False) -> None:
+        """Create QBD accounts that QBO doesn't have yet.
+
+        By default only the accounts that the items in `items` use (and their parent
+        accounts) are created. With `everything`, the whole chart of accounts is.
+        Accounts already in QBO with the same full name are matched, not duplicated.
+        """
+        done = self.s["accounts"]
+        used: dict[str, str] = {}          # lower-case full name -> name as in items.csv
+        inventory_assets: set[str] = set()
+        for it in items or []:
+            if it.qbo_type is None:        # skipped item types never reach QBO
+                continue
+            for col in ("account", "cogs_account", "asset_account"):
+                name = (it.fields.get(col) or "").strip()
+                if name:
+                    used.setdefault(name.lower(), name)
+            if it.qbo_type == "Inventory" and it.fields.get("asset_account"):
+                inventory_assets.add(it.fields["asset_account"].strip().lower())
+
+        in_file = {r.full_name.lower() for r in recs}
+        if not everything:
+            needed = set()
+            for name in used:
+                parts = name.split(":")
+                needed.update(":".join(parts[:n]).strip() for n in range(1, len(parts) + 1))
+            recs = [r for r in recs if r.full_name.lower() in needed]
+            for name in sorted(set(used) - in_file):
+                if name not in self.accounts() and used[name] not in done:
+                    self._record("Account", used[name], "failed",
+                                 msg="used by items.csv but not in accounts.csv")
+
+        for rec in recs:
+            key = rec.full_name
+            if key in done:
+                self._count("already migrated")
+                continue
+            kind = _norm(rec.qbd_type)
+            mapped = ACCOUNT_TYPE_MAP.get(kind)
+            existing = self.accounts().get(key.lower())
+            if existing:
+                done[key] = existing["Id"]
+                notes = []
+                if not existing.get("Active", True):
+                    notes.append("inactive in QBO")
+                if mapped and existing.get("AccountType") != mapped[0]:
+                    notes.append(f"QBO type is {existing.get('AccountType')!r}, "
+                                 f"QBD type is {rec.qbd_type!r}")
+                self._record("Account", key, "matched existing", done[key], "; ".join(notes))
+                self.s.save()
+                continue
+            if kind not in ACCOUNT_TYPE_MAP:
+                self._record("Account", key, "failed",
+                             msg=f"unknown account type {rec.qbd_type!r}")
+                continue
+            if mapped is None:
+                self._record("Account", key, "skipped",
+                             msg=f"QBD type {rec.qbd_type!r} is not created; QBO has its own")
+                continue
+            acct_type, sub_type = mapped
+            is_inv_asset = (key.lower() in inventory_assets
+                            or _norm(rec.fields.get("special", "")) == "inventoryassets")
+            if is_inv_asset and acct_type == "Other Current Asset":
+                sub_type = "Inventory"    # QBO inventory items need an Inventory asset account
+            parent_id = None
+            if rec.parent_full_name:
+                parent = self.accounts().get(rec.parent_full_name.lower())
+                parent_id = done.get(rec.parent_full_name) or (parent or {}).get("Id")
+                if not parent_id:
+                    self._record("Account", key, "failed",
+                                 msg=f"parent account {rec.parent_full_name!r} was not migrated")
+                    continue
+            f = rec.fields
+            name = _trim(rec.parts[-1].replace('"', "'"), 100)
+            payload = _clean({
+                "Name": name,
+                "AccountType": acct_type,
+                "AccountSubType": sub_type,
+                "Description": _trim(f.get("description", ""), 100),
+                "AcctNum": _trim(f.get("number", ""), 20),
+            })
+            if parent_id:
+                payload.update({"SubAccount": True, "ParentRef": {"value": parent_id}})
+            notes = [] if name == rec.parts[-1] else [f"name set to {name!r}"]
+            try:
+                try:
+                    created = self.c.create("Account", payload)
+                except QBOError as e:
+                    if "AcctNum" not in payload:
+                        raise
+                    # Account numbers can be off in QBO, or the number already used.
+                    num = payload.pop("AcctNum")
+                    created = self.c.create("Account", payload)
+                    notes.append(f"account number {num!r} not set ({e.summary()})")
+            except QBOError as e:
+                self._record("Account", key, "failed", msg=e.summary())
+                continue
+            done[key] = created["Id"]
+            self.accounts()[key.lower()] = created
+            self.accounts().setdefault(name.lower(), created)
+            if everything and not _is_active(f) and key.lower() not in used:
+                self.s["deactivate"][f"Account:{created['Id']}"] = key
+            self._record("Account", key, "created", created["Id"], "; ".join(notes))
+            self.s.save()
 
     # --- customers ------------------------------------------------------------
     def migrate_customers(self, recs: list[CustomerRec]) -> None:
@@ -396,7 +506,7 @@ class Migrator:
                 obj = self.c.read(entity, qbo_id)
                 self.c.sparse_update(entity, {"Id": qbo_id, "SyncToken": obj["SyncToken"],
                                               "Active": False,
-                                              **({"Name": obj["Name"]} if entity == "Item" else {})})
+                                              **({"Name": obj["Name"]} if entity in ("Item", "Account") else {})})
             except QBOError as e:
                 self._record(entity, src, "failed", qbo_id, f"deactivate: {e.summary()}")
                 continue

@@ -15,7 +15,7 @@ class State:
         self.dir.mkdir(parents=True, exist_ok=True)
         self.path = self.dir / "id_map.json"
         self.data: dict = json.loads(self.path.read_text()) if self.path.is_file() else {}
-        for k in ("customers", "items", "items_skipped", "invoices", "deactivate"):
+        for k in ("accounts", "customers", "items", "items_skipped", "invoices", "deactivate"):
             self.data.setdefault(k, {})
         self.report_path = self.dir / "report.csv"
         new = not self.report_path.is_file()

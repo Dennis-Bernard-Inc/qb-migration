@@ -2,7 +2,8 @@
 
 Column headers are matched case/punctuation-insensitively against the aliases
 below, so the stock QBD exports (Customer Center > Excel > Export Customer List,
-Item List > Excel > Export, and a Transaction Detail report filtered to invoices)
+Item List > Excel > Export, Reports > List > Account Listing exported to CSV, and a
+Transaction Detail report filtered to invoices)
 work without editing. Add aliases here if your exports use other headers.
 """
 from __future__ import annotations
@@ -66,6 +67,15 @@ ITEM_COLUMNS = {
     "active": ["activestatus", "active"],
 }
 
+ACCOUNT_COLUMNS = {
+    "name": ["account", "name", "fullname", "accountname"],
+    "type": ["type", "accounttype"],
+    "number": ["accnt", "accntno", "accountnumber", "acctnum", "number"],
+    "description": ["description", "desc"],
+    "active": ["activestatus", "active"],
+    "special": ["specialaccounttype"],
+}
+
 INVOICE_COLUMNS = {
     "type": ["type", "transactiontype"],
     "num": ["num", "invoicenumber", "invoiceno", "number", "refno"],
@@ -99,6 +109,28 @@ ITEM_TYPE_MAP = {
     "salestaxitem": None,
     "salestaxgroup": None,
     "fixedasset": None,
+}
+
+
+# QBD account type -> (QBO AccountType, default AccountSubType). None: not created in QBO
+# (QBO keeps its own A/R and A/P accounts, and non-posting accounts are internal).
+ACCOUNT_TYPE_MAP = {
+    "bank": ("Bank", "Checking"),
+    "accountsreceivable": None,
+    "othercurrentasset": ("Other Current Asset", "OtherCurrentAssets"),
+    "fixedasset": ("Fixed Asset", "OtherFixedAssets"),
+    "otherasset": ("Other Asset", "OtherLongTermAssets"),
+    "accountspayable": None,
+    "creditcard": ("Credit Card", "CreditCard"),
+    "othercurrentliability": ("Other Current Liability", "OtherCurrentLiabilities"),
+    "longtermliability": ("Long Term Liability", "OtherLongTermLiabilities"),
+    "equity": ("Equity", "OwnersEquity"),
+    "income": ("Income", "SalesOfProductIncome"),
+    "costofgoodssold": ("Cost of Goods Sold", "SuppliesMaterialsCogs"),
+    "expense": ("Expense", "OtherMiscellaneousServiceCost"),
+    "otherincome": ("Other Income", "OtherMiscellaneousIncome"),
+    "otherexpense": ("Other Expense", "OtherMiscellaneousExpense"),
+    "nonposting": None,
 }
 
 
@@ -214,6 +246,40 @@ def read_items(path: Path) -> list[ItemRec]:
         recs.append(ItemRec(full_name=name, qbd_type=t,
                             qbo_type=ITEM_TYPE_MAP.get(_norm(t), "Service" if not t else None),
                             fields=r, line=r["_line"]))
+    return recs
+
+
+# --- Accounts ----------------------------------------------------------------
+@dataclass
+class AccountRec:
+    full_name: str          # QBD "Parent:Sub-account"
+    qbd_type: str
+    fields: dict
+    line: int
+
+    @property
+    def parts(self) -> list[str]:
+        return [p.strip() for p in self.full_name.split(":")]
+
+    @property
+    def parent_full_name(self) -> str | None:
+        return ":".join(self.parts[:-1]) or None
+
+    @property
+    def qbo_type(self) -> tuple[str, str] | None:
+        return ACCOUNT_TYPE_MAP.get(_norm(self.qbd_type))
+
+
+def read_accounts(path: Path) -> list[AccountRec]:
+    recs = []
+    for r in _read_rows(path, ACCOUNT_COLUMNS):
+        name = r.get("name", "")
+        if not name:
+            continue
+        recs.append(AccountRec(full_name=name, qbd_type=r.get("type", ""), fields=r,
+                               line=r["_line"]))
+    # Parents must be created before their sub-accounts.
+    recs.sort(key=lambda a: len(a.parts))
     return recs
 
 
