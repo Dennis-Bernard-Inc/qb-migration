@@ -508,9 +508,7 @@ def main() -> int:
 
     s = command("items")
     s.add_argument("file", nargs="?", help="default: exports\\items.csv in the application folder")
-    s.add_argument("--inventory-start-date", type=_iso_date,
-                   help="inventory start date for every inventory item, also applied to items "
-                        "migrated earlier (YYYY-MM-DD or MM/DD/YYYY; default: 2000-01-01)")
+    s.add_argument("--inventory-start-date", help="YYYY-MM-DD as-of date for inventory quantities (default: today)")
     s.set_defaults(fn=cmd_items)
 
     s = command("invoices")
@@ -530,9 +528,8 @@ def main() -> int:
     s.add_argument("--invoices", help="default: exports\\invoices.csv in the application folder")
     s.add_argument("--negate-amounts", action="store_true",
                    help="flip invoice line amount signs (for reports that show income as negative)")
-    s.add_argument("--inventory-start-date", type=_iso_date,
-                   help="inventory start date for every inventory item, also applied to items "
-                        "migrated earlier (YYYY-MM-DD or MM/DD/YYYY; default: 2000-01-01)")
+    s.add_argument("--inventory-start-date",
+                   help="YYYY-MM-DD as-of date for inventory quantities (default: today)")
     s.set_defaults(fn=cmd_all)
 
     args = p.parse_args()

@@ -6,6 +6,7 @@ in QBO under the same name / invoice number, are not created again.
 from __future__ import annotations
 
 import re
+from datetime import date as _date
 from decimal import Decimal
 
 from .client import QBOClient, QBOError, q
@@ -15,10 +16,6 @@ from .sources import (ACCOUNT_TYPE_MAP, AccountRec, CustomerRec, InvoiceRec, Ite
 from .state import State
 
 DUPLICATE_NAME = "6240"
-
-# Inventory start date for every inventory item. Invoices dated before an item's start
-# date are rejected (error 6270), so it is set well before any migrated invoice.
-DEFAULT_INVENTORY_START = "2000-01-01"
 
 # What QBO requires of the accounts on an inventory item: (AccountType, AccountSubType).
 INVENTORY_ACCOUNTS = {
@@ -460,7 +457,7 @@ class Migrator:
         done, skipped = self.s["items"], self.s["items_skipped"]
         existing = {i["Name"].lower(): i["Id"]
                     for i in self.c.query("SELECT * FROM Item WHERE Active IN (true, false)")}
-        start = inventory_start or DEFAULT_INVENTORY_START
+        start = inventory_start or _date.today().isoformat()
         for rec in recs:
             key = rec.full_name
             if key in done or key in skipped:
@@ -493,27 +490,6 @@ class Migrator:
             notes = ([] if name == key else [f"name set to {name!r}"]) + self.ref_notes
             self._record("Item", key, "created", created["Id"], "; ".join(notes))
             self.s.save()
-        self._set_start_dates(start)
-
-    def _set_start_dates(self, start: str) -> None:
-        """Give every inventory item this tool created or matched the start date `start`
-        (items made by earlier runs may have another, e.g. the day they were created)."""
-        ours = {v for v in self.s["items"].values()}
-        if not ours:
-            return
-        for item in self.c.query("SELECT * FROM Item WHERE Type = 'Inventory' "
-                                 "AND Active IN (true, false)"):
-            if item["Id"] not in ours or item.get("InvStartDate") == start:
-                continue
-            try:
-                self.c.sparse_update("Item", {"Id": item["Id"], "SyncToken": item["SyncToken"],
-                                              "Name": item["Name"], "InvStartDate": start})
-            except QBOError as e:
-                self._record("Item", item["Name"], "failed", item["Id"],
-                             f"start date {start}: {e.summary()}")
-                continue
-            self._record("Item", item["Name"], "start date changed", item["Id"],
-                         f"from {item.get('InvStartDate')} to {start}")
 
     def _describe_accounts(self, payload: dict) -> str:
         """Which accounts an item payload used, as QBO described them when this run began."""
