@@ -168,8 +168,12 @@ class Migrator:
                 if name:
                     used.setdefault(name.lower(), name)
             if it.qbo_type == "Inventory":
+                defaults = {"account": self.cfg.income_account,
+                            "cogs_account": self.cfg.expense_account,
+                            "asset_account": self.cfg.asset_account}
                 for col, required in INVENTORY_ACCOUNTS.items():
-                    name = (it.fields.get(col) or "").strip()
+                    # A blank cell (or no such column) means items uses the QBO_* default.
+                    name = (it.fields.get(col) or "").strip() or defaults[col]
                     if name:
                         inventory_use.setdefault(name.lower(), required)
 

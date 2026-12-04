@@ -32,9 +32,11 @@ CUSTOMER_HEADERS = [
 
 ITEM_HEADERS = [
     "Active Status", "Type", "Item", "Description", "Sales Tax Code", "Account",
-    "COGS Account", "Asset Account", "Purchase Description", "Quantity On Hand", "Cost",
+    "Purchase Description", "Quantity On Hand", "Cost",
     "Price", "MPN", "Date Created", "Last Modified", "QBD ListID",
 ]
+# No COGS or asset account columns: inventory items use the QBO_EXPENSE_ACCOUNT and
+# QBO_ASSET_ACCOUNT defaults. (items.csv files that do have those columns still work.)
 
 INVOICE_HEADERS = [
     "Type", "Date", "Num", "Name", "Memo", "Item", "Item Description", "Qty", "Sales Price",
@@ -193,7 +195,7 @@ def item_row(i: ET.Element) -> dict:
         row.update({"Description": t(sap, "SalesDesc"), "Price": t(sap, "SalesPrice"),
                     "Account": ref(sap, "IncomeAccountRef"),
                     "Purchase Description": t(sap, "PurchaseDesc"),
-                    "Cost": t(sap, "PurchaseCost"), "COGS Account": ref(sap, "ExpenseAccountRef")})
+                    "Cost": t(sap, "PurchaseCost")})
     elif sop is not None:
         pct = t(sop, "PricePercent")
         row.update({"Description": t(sop, "Desc"),
@@ -203,8 +205,6 @@ def item_row(i: ET.Element) -> dict:
         row.update({"Description": t(i, "SalesDesc"), "Price": t(i, "SalesPrice"),
                     "Account": ref(i, "IncomeAccountRef"),
                     "Purchase Description": t(i, "PurchaseDesc"), "Cost": t(i, "PurchaseCost"),
-                    "COGS Account": ref(i, "COGSAccountRef"),
-                    "Asset Account": ref(i, "AssetAccountRef"),
                     "Quantity On Hand": t(i, "QuantityOnHand")})
     else:                        # discount, sales tax, subtotal, payment, group...
         pct = t(i, "DiscountRatePercent") or t(i, "TaxRate")
