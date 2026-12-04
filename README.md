@@ -115,7 +115,7 @@ python -m qbmigrate auth          # opens the browser and asks you to pick the Q
 python -m qbmigrate check         # shows company, invoice numbering and inventory settings, and default accounts
 python -m qbmigrate accounts      # creates the accounts items use that QBO doesn't have yet
 python -m qbmigrate customers
-python -m qbmigrate items --inventory-start-date 2026-11-30
+python -m qbmigrate items
 python -m qbmigrate invoices --limit 5   # trial run, check them in QBO
 python -m qbmigrate invoices
 python -m qbmigrate finalize      # deactivates records that were inactive in QBD
@@ -182,7 +182,11 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
 * **Payments aren't migrated**, so every migrated invoice opens as *unpaid* in QBO.
   Migrate open invoices only, or add payment migration (next step), or A/R and
   customer balances will be overstated.
-* Inventory quantities are set as of `--inventory-start-date` at QBD cost. This
+* Every inventory item gets the inventory start date 1/1/2000 (or
+  `--inventory-start-date`), with its QBD quantity on hand at QBD cost, so invoices from
+  any later date can use it (QBO rejects invoices dated before an item's start date).
+  Running `items` again also changes the start date of inventory items migrated
+  earlier. This
   requires QBO Plus or Advanced with inventory tracking turned on.
 * The keys in use are **development (sandbox)** keys. Production keys come from the
   app's production-readiness review in the Intuit Developer Portal. Afterwards, set
