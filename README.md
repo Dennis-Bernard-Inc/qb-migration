@@ -157,8 +157,10 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
     Supplies & Materials - COGS* as its expense (COGS) account, so accounts that
     inventory items use are created with those types, and existing ones that have the
     right type but another detail type are changed to it (the report lists each change).
-    An existing account of the wrong type is reported, not changed: change its type in QBO
-    or point the items at another account. QBD's Inventory Asset account also gets the
+    Desktop lets an inventory item use an account of any type (components often have
+    *Cost of Goods Sold* as their income account); QBO doesn't. Those items get the
+    `QBO_INCOME_ACCOUNT` (default *Sales of Product Income*) instead, and the report says so
+    for each item. The account itself is created or kept with its Desktop type. QBD's Inventory Asset account also gets the
     *Inventory* detail type. Accounts Receivable, Accounts Payable and
     non-posting accounts are skipped, because QBO has its own.
   * `validate` checks `accounts.csv` first: unknown types, sub-accounts without their

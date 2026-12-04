@@ -95,6 +95,7 @@ class Migrator:
         self.s = state
         self._terms: dict[str, str] | None = None
         self._accounts: dict[str, dict] | None = None
+        self.ref_notes: list[str] = []     # account substitutions made for the current item
         self.counts: dict[str, int] = {}
 
     def _count(self, result: str) -> None:
@@ -131,6 +132,16 @@ class Migrator:
                     required: tuple[str, str] | None = None) -> dict:
         """`required`: the (AccountType, AccountSubType) QBO insists on for this use."""
         acct = self.accounts().get((preferred or "").lower()) or self.accounts().get(fallback.lower())
+        if acct and required and acct.get("AccountType") != required[0]:
+            # QBD lets an inventory item use any account (often Cost of Goods Sold as the
+            # income account of a component); QBO doesn't, so use the QBO_* default.
+            default = self.accounts().get(fallback.lower())
+            if default and (default.get("AccountType"), default.get("AccountSubType")) == required:
+                self.ref_notes.append(
+                    f"{label} account {acct.get('FullyQualifiedName', acct['Name'])!r} "
+                    f"({acct.get('AccountType')}) can't be used by an inventory item in QBO; "
+                    f"used {default.get('FullyQualifiedName', default['Name'])!r}")
+                acct = default
         if acct and required and (acct.get("AccountType"), acct.get("AccountSubType")) != required:
             raise QBOError(400, f"{label} account {acct.get('FullyQualifiedName', acct['Name'])!r} "
                                 f"is {acct.get('AccountType')} / {acct.get('AccountSubType')} in "
@@ -139,7 +150,9 @@ class Migrator:
                                     "Run `python -m qbmigrate accounts` to fix it, or change the "
                                     "account's detail type in QBO's chart of accounts."
                                     if acct.get("AccountType") == required[0] else
-                                    "Change the account's type in QBO's chart of accounts, or "
+                                    f"The default {fallback!r} can't stand in for it (it's missing "
+                                    "or isn't that type either): set the matching "
+                                    "QBO_*_ACCOUNT in .env to an account of that type, or "
                                     "point the item at another account in items.csv."))
         if not acct:
             raise QBOError(400, f"No {label} account named {preferred or fallback!r} in QBO; "
@@ -159,7 +172,7 @@ class Migrator:
         """
         done = self.s["accounts"]
         used: dict[str, str] = {}          # lower-case full name -> name as in items.csv
-        inventory_use: dict[str, tuple[str, str]] = {}   # lower name -> required type
+        inventory_use: dict[str, set[tuple[str, str]]] = {}   # lower name -> required types
         for it in items or []:
             if it.qbo_type is None:        # skipped item types never reach QBO
                 continue
@@ -175,7 +188,7 @@ class Migrator:
                     # A blank cell (or no such column) means items uses the QBO_* default.
                     name = (it.fields.get(col) or "").strip() or defaults[col]
                     if name:
-                        inventory_use.setdefault(name.lower(), required)
+                        inventory_use.setdefault(name.lower(), set()).add(required)
 
         in_file = {r.full_name.lower() for r in recs}
         if not everything:
@@ -229,13 +242,11 @@ class Migrator:
                 continue
             acct_type, sub_type = mapped
             notes = []
-            required = inventory_use.get(key.lower())
-            if required and (acct_type, sub_type) != required:
-                # QBO only accepts these types on inventory items, whatever QBD had.
-                if acct_type != required[0]:
-                    notes.append(f"created as {required[0]} (QBD type {rec.qbd_type!r}) "
-                                 "because inventory items use it")
-                acct_type, sub_type = required
+            # Inventory items need a particular detail type. If the QBD type differs
+            # altogether, the account is created as it was and items use the QBO_* default.
+            fitting = [r for r in inventory_use.get(key.lower(), ()) if r[0] == acct_type]
+            if fitting:
+                sub_type = fitting[0][1]
             elif _norm(rec.fields.get("special", "")) == "inventoryassets" \
                     and acct_type == "Other Current Asset":
                 sub_type = "Inventory"
@@ -283,10 +294,12 @@ class Migrator:
 
         # Accounts that inventory items use must have the type QBO requires, whether
         # this run created them, an earlier run matched them, or they were already in QBO.
-        for name, required in sorted(inventory_use.items()):
+        for name, needs in sorted(inventory_use.items()):
             acct = self.accounts().get(name)
-            if acct:
-                self._fix_inventory_account(acct, required)
+            for required in sorted(needs):
+                # Another type altogether: items use the QBO_* default account instead.
+                if acct and acct.get("AccountType") == required[0]:
+                    self._fix_inventory_account(acct, required)
 
     def _fix_inventory_account(self, acct: dict, required: tuple[str, str]) -> None:
         full = acct.get("FullyQualifiedName", acct["Name"])
@@ -294,14 +307,6 @@ class Migrator:
         if have == required:
             return
         want = f"{required[0]} / {SUBTYPE_LABELS[required[1]]}"
-        if have[0] != required[0]:
-            # Changing an account's type can move its history between reports;
-            # leave that decision to the user.
-            self._record("Account", full, "failed", acct["Id"],
-                         f"inventory items use it, so QBO needs it to be {want}, but its type "
-                         f"is {have[0]}. Change it in QBO's chart of accounts, or point the "
-                         "items at another account in items.csv.")
-            return
         try:
             obj = self.c.read("Account", acct["Id"])
             updated = self.c.sparse_update("Account", {
@@ -438,6 +443,7 @@ class Migrator:
                 self.s.save()
                 continue
             payload = None
+            self.ref_notes = []
             try:
                 payload = self._item_payload(rec, name, start)
                 created = self.c.create("Item", payload)
@@ -450,8 +456,8 @@ class Migrator:
             done[key] = created["Id"]
             if not _is_active(rec.fields):
                 self.s["deactivate"][f"Item:{created['Id']}"] = key
-            self._record("Item", key, "created", created["Id"],
-                         "" if name == key else f"name set to {name!r}")
+            notes = ([] if name == key else [f"name set to {name!r}"]) + self.ref_notes
+            self._record("Item", key, "created", created["Id"], "; ".join(notes))
             self.s.save()
 
     def _describe_accounts(self, payload: dict) -> str:
