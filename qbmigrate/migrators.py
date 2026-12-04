@@ -151,7 +151,8 @@ class Migrator:
                                     "account's detail type in QBO's chart of accounts."
                                     if acct.get("AccountType") == required[0] else
                                     f"The default {fallback!r} can't stand in for it (it's missing "
-                                    "or isn't that type either): set the matching "
+                                    "or isn't that type either): run `python -m qbmigrate "
+                                    "accounts` to create or fix it, set the matching "
                                     "QBO_*_ACCOUNT in .env to an account of that type, or "
                                     "point the item at another account in items.csv."))
         if not acct:
@@ -292,6 +293,15 @@ class Migrator:
             self._record("Account", key, "created", created["Id"], "; ".join(notes))
             self.s.save()
 
+        # Inventory items fall back to the QBO_* default accounts (for a blank cell, or an
+        # account of a type QBO won't accept), so make sure those exist.
+        if any(it.qbo_type == "Inventory" for it in items or []):
+            for name, required in ((self.cfg.income_account, INVENTORY_ACCOUNTS["account"]),
+                                   (self.cfg.expense_account, INVENTORY_ACCOUNTS["cogs_account"]),
+                                   (self.cfg.asset_account, INVENTORY_ACCOUNTS["asset_account"])):
+                self._ensure_default_account(name, required)
+                inventory_use.setdefault(name.lower(), set()).add(required)
+
         # Accounts that inventory items use must have the type QBO requires, whether
         # this run created them, an earlier run matched them, or they were already in QBO.
         for name, needs in sorted(inventory_use.items()):
@@ -300,6 +310,27 @@ class Migrator:
                 # Another type altogether: items use the QBO_* default account instead.
                 if acct and acct.get("AccountType") == required[0]:
                     self._fix_inventory_account(acct, required)
+
+    def _ensure_default_account(self, name: str, required: tuple[str, str]) -> None:
+        name = (name or "").strip()
+        if not name or self.accounts().get(name.lower()):
+            return
+        if ":" in name or '"' in name:
+            self._record("Account", name, "failed",
+                         msg="QBO_* default account is missing in QBO; create it yourself "
+                             "(a sub-account or a name with quotes isn't created automatically)")
+            return
+        try:
+            created = self.c.create("Account", {"Name": name[:100], "AccountType": required[0],
+                                                "AccountSubType": required[1]})
+        except QBOError as e:
+            self._record("Account", name, "failed", msg=f"creating QBO_* default: {e.summary()}")
+            return
+        self.accounts()[name.lower()] = created
+        self._record("Account", name, "created", created["Id"],
+                     f"QBO_* default for inventory items, as {required[0]} / "
+                     f"{SUBTYPE_LABELS[required[1]]}")
+        self.s.save()
 
     def _fix_inventory_account(self, acct: dict, required: tuple[str, str]) -> None:
         full = acct.get("FullyQualifiedName", acct["Name"])

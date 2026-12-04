@@ -160,7 +160,10 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
     Desktop lets an inventory item use an account of any type (components often have
     *Cost of Goods Sold* as their income account); QBO doesn't. Those items get the
     `QBO_INCOME_ACCOUNT` (default *Sales of Product Income*) instead, and the report says so
-    for each item. The account itself is created or kept with its Desktop type. QBD's Inventory Asset account also gets the
+    for each item. The account itself is created or kept with its Desktop type.
+  * When there are inventory items, `accounts` also creates the `QBO_INCOME_ACCOUNT`,
+    `QBO_EXPENSE_ACCOUNT` and `QBO_ASSET_ACCOUNT` accounts if QBO doesn't have them (a new
+    company may not), with the types inventory items need. QBD's Inventory Asset account also gets the
     *Inventory* detail type. Accounts Receivable, Accounts Payable and
     non-posting accounts are skipped, because QBO has its own.
   * `validate` checks `accounts.csv` first: unknown types, sub-accounts without their
