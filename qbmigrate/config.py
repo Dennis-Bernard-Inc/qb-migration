@@ -45,6 +45,8 @@ class Config:
     expense_account: str
     asset_account: str
     item_name_separator: str
+    legacy_account: str = "Legacy Migrated Data"
+    legacy_item: str = "Migrated Line Items"
 
     @property
     def api_base(self) -> str:
@@ -67,6 +69,8 @@ class Config:
             expense_account=os.environ.get("QBO_EXPENSE_ACCOUNT", "Cost of Goods Sold"),
             asset_account=os.environ.get("QBO_ASSET_ACCOUNT", "Inventory Asset"),
             item_name_separator=os.environ.get("QBO_ITEM_NAME_SEPARATOR", " - "),
+            legacy_account=os.environ.get("QBO_LEGACY_ACCOUNT", "Legacy Migrated Data"),
+            legacy_item=os.environ.get("QBO_LEGACY_ITEM", "Migrated Line Items"),
         )
         if require_credentials:
             # Empty, or still the "<YOUR ... HERE>" placeholder from .env.example.

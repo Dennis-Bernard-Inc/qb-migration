@@ -543,21 +543,71 @@ class Migrator:
         return payload
 
     # --- invoices -------------------------------------------------------------
-    def migrate_invoices(self, recs: list[InvoiceRec], limit: int | None = None) -> None:
+    # --- legacy item -----------------------------------------------------------
+    def legacy_item_id(self) -> str:
+        """The QBO item every invoice line uses: a Service item (QBO_LEGACY_ITEM, default
+        "Migrated Line Items") on an Income account (QBO_LEGACY_ACCOUNT, default "Legacy
+        Migrated Data"). Both are created if missing; an inactive item is reactivated."""
+        if getattr(self, "_legacy_item", None):
+            return self._legacy_item
+        acct_name, item_name = self.cfg.legacy_account.strip(), self.cfg.legacy_item.strip()
+        acct = self.accounts().get(acct_name.lower())
+        if not acct:
+            acct = self.c.create("Account", {"Name": acct_name[:100], "AccountType": "Income",
+                                             "AccountSubType": "SalesOfProductIncome"})
+            self.accounts()[acct_name.lower()] = acct
+            self._record("Account", acct_name, "created", acct["Id"],
+                         "income account for migrated invoice lines")
+        elif not acct.get("Active", True):
+            acct = self.c.sparse_update("Account", {"Id": acct["Id"], "Name": acct["Name"],
+                                                    "SyncToken": acct["SyncToken"], "Active": True})
+            self._record("Account", acct_name, "reactivated", acct["Id"])
+        found = self.c.query(f"SELECT * FROM Item WHERE Name = {q(item_name)} "
+                             "AND Active IN (true, false)")
+        if found:
+            item = found[0]
+            if item.get("Type") in ("Inventory", "Group", "Category"):
+                raise QBOError(400, f"QBO already has an item named {item_name!r} of type "
+                                    f"{item.get('Type')}; rename it or set QBO_LEGACY_ITEM.")
+            if not item.get("Active", True):
+                item = self.c.sparse_update("Item", {"Id": item["Id"], "Name": item["Name"],
+                                                     "SyncToken": item["SyncToken"],
+                                                     "Active": True})
+                self._record("Item", item_name, "reactivated", item["Id"])
+        else:
+            item = self.c.create("Item", {
+                "Name": item_name[:100], "Type": "Service", "Taxable": False,
+                "Description": "Line items of an invoice migrated from QuickBooks Desktop; "
+                               "the original lines are in the invoice's memo.",
+                "IncomeAccountRef": {"value": acct["Id"]},
+            })
+            self._record("Item", item_name, "created", item["Id"],
+                         f"the one item migrated invoices use, on {acct_name!r}")
+        self._legacy_item = item["Id"]
+        return self._legacy_item
+
+    # --- invoices -------------------------------------------------------------
+    def migrate_invoices(self, recs: list[InvoiceRec], limit: int | None = None,
+                         subtotal_items: set[str] | None = None) -> None:
+        """Create each invoice with one line on the legacy item for the invoice total
+        (QBD lines plus QBD sales tax). The QBD lines are written to the memo, so no
+        products are needed in QBO. `subtotal_items`: names of QBD Subtotal items, whose
+        lines repeat other lines' amounts and are left out of the total."""
         done = self.s["invoices"]
-        customers, items, skipped_items = self.s["customers"], self.s["items"], self.s["items_skipped"]
+        customers = self.s["customers"]
+        subtotals = {n.lower() for n in (subtotal_items or set())}
         prefs = self.c.preferences()
         custom_numbers = bool(prefs.get("SalesFormsPrefs", {}).get("CustomTxnNumbers"))
         if not custom_numbers:
             print("  NOTE: 'Custom transaction numbers' is off in QBO, so QBO will assign its own "
-                  "invoice numbers. The QBD number is kept in the invoice's private note. Turn it "
+                  "invoice numbers. The QBD number is kept in the invoice's memo. Turn it "
                   "on (Settings > Account and settings > Sales) to keep the original numbers.")
         existing: dict[str, str] = {}
         if custom_numbers:
             for inv in self.c.query("SELECT * FROM Invoice"):
                 if inv.get("DocNumber"):
                     existing[f"{inv['DocNumber']}|{inv['CustomerRef']['value']}"] = inv["Id"]
-        item_ids = {k.lower(): v for k, v in items.items()}
+        item_id = None
 
         created_n = 0
         for rec in recs:
@@ -577,50 +627,41 @@ class Migrator:
                 self._record("Invoice", key, "matched existing", done[key])
                 self.s.save()
                 continue
-            lines, notes, missing = [], [], []
-            for ln in rec.lines:
-                if ln.item in skipped_items:
-                    notes.append(f"dropped {skipped_items[ln.item]} line {ln.item!r} ({ln.amount})")
-                    continue
-                item_id = item_ids.get(ln.item.lower())
-                if not item_id:
-                    missing.append(ln.item)
-                    continue
-                detail: dict = {"ItemRef": {"value": item_id}}
-                if ln.qty is not None and ln.rate is not None and ln.qty != 0 and \
-                        (ln.qty * ln.rate).quantize(Decimal("0.01")) == ln.amount:
-                    detail["Qty"] = float(ln.qty)
-                    detail["UnitPrice"] = float(ln.rate)
-                tax = _norm(ln.tax_code)
-                if tax in ("tax", "non"):
-                    detail["TaxCodeRef"] = {"value": tax.upper()}
-                lines.append(_clean({
-                    "Amount": float(ln.amount),
-                    "DetailType": "SalesItemLineDetail",
-                    "Description": _trim(ln.description, 4000),
-                    "SalesItemLineDetail": detail,
-                }))
-            if missing:
+            counted = [ln for ln in rec.lines if ln.item.lower() not in subtotals]
+            total = (sum((ln.amount for ln in counted), Decimal("0")) + rec.sales_tax) \
+                .quantize(Decimal("0.01"))
+            if total < 0:
                 self._record("Invoice", key, "failed",
-                             msg="items not migrated: " + ", ".join(sorted(set(missing))))
+                             msg=f"total {total} is negative; QBO invoices can't be (it would "
+                                 "be a credit memo)")
                 continue
-            if not lines:
-                self._record("Invoice", key, "skipped", msg="no migratable lines; " + "; ".join(notes))
-                continue
-            private = [f"Migrated from QuickBooks Desktop invoice #{rec.num}" if rec.num
-                       else "Migrated from QuickBooks Desktop invoice (no number in QBD)"]
-            if rec.po:
-                private.append(f"P.O. #{rec.po}")
-            if rec.memo:
-                private.append(rec.memo)
+            if item_id is None:
+                try:
+                    item_id = self.legacy_item_id()
+                except QBOError as e:
+                    self._record("Invoice", key, "failed",
+                                 msg=f"setting up the {self.cfg.legacy_item!r} item: {e.summary()}")
+                    return
+            header = (f"Migrated from QuickBooks Desktop invoice #{rec.num}" if rec.num
+                      else "Migrated from QuickBooks Desktop invoice (no number in QBD)")
+            details = _invoice_details(rec, subtotals)
+            memo, private = _memo_texts(header, rec, details)
             payload = _clean({
                 "CustomerRef": {"value": cust_id},
-                "Line": lines,
+                "Line": [{
+                    "Amount": float(total),
+                    "DetailType": "SalesItemLineDetail",
+                    "Description": _trim(header, 4000),
+                    # Not taxable: the QBD sales tax is already in the amount.
+                    "SalesItemLineDetail": {"ItemRef": {"value": item_id},
+                                            "TaxCodeRef": {"value": "NON"}},
+                }],
                 "TxnDate": rec.date,
                 "DueDate": rec.due_date,
                 "ShipDate": rec.ship_date,
                 "DocNumber": _trim(rec.num, 21) if custom_numbers else None,
-                "PrivateNote": _trim(" | ".join(private), 4000),
+                "CustomerMemo": {"value": memo},
+                "PrivateNote": private,
             })
             term = self.term_id(rec.terms)
             if term:
@@ -632,10 +673,10 @@ class Migrator:
                 continue
             done[key] = created["Id"]
             created_n += 1
-            msg = "; ".join(notes)
-            if Decimal(str(created.get("TotalAmt", 0))) != rec.total:
-                msg = (msg + f"; QBO total {created.get('TotalAmt')} vs QBD lines {rec.total}").strip("; ")
-            self._record("Invoice", key, "created", created["Id"], msg)
+            notes = [f"{len(rec.lines)} QBD line(s) in the memo"]
+            if Decimal(str(created.get("TotalAmt", 0))) != total:
+                notes.append(f"QBO total {created.get('TotalAmt')} vs QBD {total}")
+            self._record("Invoice", key, "created", created["Id"], "; ".join(notes))
             self.s.save()
 
     # --- finalize ---------------------------------------------------------------
@@ -663,3 +704,48 @@ class Migrator:
 
 def _is_active(fields: dict) -> bool:
     return _norm(fields.get("active", "")) not in ("inactive", "no", "false", "0", "n")
+
+
+def _amount(d: Decimal | None) -> str:
+    return "" if d is None else f"{d:,.2f}"
+
+
+def _invoice_details(rec: InvoiceRec, subtotals: set[str]) -> list[str]:
+    """One text line per QBD invoice line, then sales tax and total."""
+    out = []
+    for ln in rec.lines:
+        parts = [ln.item]
+        if ln.description and ln.description.strip() != ln.item:
+            parts.append(" ".join(ln.description.split()))
+        if ln.qty is not None:
+            qty = f"{ln.qty.normalize():f}"
+            parts.append(f"{qty} @ {ln.rate_text}" if ln.rate_text else f"qty {qty}")
+        elif ln.rate_text:
+            parts.append(f"@ {ln.rate_text}")
+        sub = " (subtotal, not added)" if ln.item.lower() in subtotals else ""
+        out.append(" - ".join(parts) + f" = {_amount(ln.amount)}{sub}")
+    if rec.sales_tax:
+        out.append(f"Sales tax = {_amount(rec.sales_tax)}")
+    return out
+
+
+def _memo_texts(header: str, rec: InvoiceRec, details: list[str]) -> tuple[str, str]:
+    """(message on invoice, up to 1000 characters; statement memo, up to 4000)."""
+    extra = []
+    if rec.po:
+        extra.append(f"P.O. #{rec.po}")
+    if rec.memo:
+        extra.append(f"Memo: {rec.memo}")
+
+    def fit(limit: int, more_note: str) -> str:
+        head = [header] + extra
+        lines = list(details)
+        while True:
+            dropped = len(details) - len(lines)
+            tail = [f"... {dropped} more line(s){more_note}"] if dropped else []
+            text = "\n".join(head + lines + tail)
+            if len(text) <= limit or not lines:
+                return text[:limit]
+            lines.pop()
+
+    return fit(1000, "; see the statement memo"), fit(4000, "")

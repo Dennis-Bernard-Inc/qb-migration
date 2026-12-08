@@ -93,6 +93,7 @@ INVOICE_COLUMNS = {
     "tax_code": ["salestaxcode", "taxcode", "tax"],
     "ship_date": ["shipdate"],
     "txn_id": ["qbdtxnid", "txnid"],
+    "sales_tax": ["invoicesalestax", "salestaxtotal"],
 }
 
 # QBD item type -> QBO item type. None means "not migrated as an item".
@@ -293,6 +294,7 @@ class InvoiceLine:
     amount: Decimal
     tax_code: str
     line: int
+    rate_text: str = ""       # the rate as written in the file, e.g. "12.50" or "10%"
 
 
 @dataclass
@@ -308,6 +310,7 @@ class InvoiceRec:
     lines: list[InvoiceLine] = field(default_factory=list)
     first_line: int = 0
     txn_id: str = ""
+    sales_tax: Decimal = Decimal("0")   # QBD's sales tax total for the invoice
 
     @property
     def key(self) -> str:
@@ -341,7 +344,8 @@ def read_invoices(path: Path, negate_amounts: bool = False) -> tuple[list[Invoic
                 num=num, customer=cust, date=date(r.get("date", "")),
                 due_date=date(r.get("due_date", "")), terms=r.get("terms", ""),
                 memo=r.get("memo", ""), po=r.get("po", ""),
-                ship_date=date(r.get("ship_date", "")), first_line=ln, txn_id=txn)
+                ship_date=date(r.get("ship_date", "")), first_line=ln, txn_id=txn,
+                sales_tax=(money(r.get("sales_tax", "")) or Decimal("0")) * sign)
         item = r.get("item", "")
         if not item:
             # Header / A/R posting rows in a Transaction Detail report have no item.
@@ -359,7 +363,7 @@ def read_invoices(path: Path, negate_amounts: bool = False) -> tuple[list[Invoic
         inv.lines.append(InvoiceLine(
             item=item, description=r.get("description", ""),
             qty=None if qty is None else abs(qty), rate=rate, amount=amount * sign,
-            tax_code=r.get("tax_code", ""), line=ln))
+            tax_code=r.get("tax_code", ""), line=ln, rate_text=rate_raw.strip()))
     result = []
     for inv in invoices.values():
         if not inv.lines:

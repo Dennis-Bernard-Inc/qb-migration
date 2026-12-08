@@ -113,9 +113,7 @@ copy the `exports` folder into that computer's copy of the application.
 python -m qbmigrate validate      # offline check of the CSV files (accounts.csv too, if present)
 python -m qbmigrate auth          # opens the browser and asks you to pick the QBO company
 python -m qbmigrate check         # shows company, invoice numbering and inventory settings, and default accounts
-python -m qbmigrate accounts      # creates the accounts items use that QBO doesn't have yet
 python -m qbmigrate customers
-python -m qbmigrate items --inventory-start-date 2026-11-30
 python -m qbmigrate invoices --limit 5   # trial run, check them in QBO
 python -m qbmigrate invoices
 python -m qbmigrate finalize      # deactivates records that were inactive in QBD
@@ -130,9 +128,24 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
 
 ## How Desktop data maps to Online
 
+* **Invoices** don't use Desktop's products. Each invoice gets a single line on one
+  Service item, **Migrated Line Items**, whose income account is **Legacy Migrated Data**
+  (an Income account). Both are created the first time `invoices` runs; set
+  `QBO_LEGACY_ITEM` / `QBO_LEGACY_ACCOUNT` in `.env` to use other names. The line's amount
+  is the invoice total: the Desktop lines plus Desktop's sales tax (*Invoice Sales Tax*),
+  leaving out Subtotal lines, which only repeat the lines above them (Subtotal items are
+  found in `items.csv`). The line is marked non-taxable, so QBO adds no tax of its own.
+  The Desktop lines (item, description, quantity, rate, amount), sales tax, P.O. number,
+  memo and invoice number go in the invoice's memo: the *message on invoice* holds up to
+  1,000 characters, and the *statement memo* (private note) up to 4,000; for longer
+  invoices the last lines are left out and the memo says how many. An invoice whose
+  total is negative fails, since QBO would need a credit memo. No products or services
+  are migrated, so `accounts` and `items` aren't needed, and `all` doesn't run them.
+
 * **Customer:Job hierarchy** becomes QBO sub-customers (`Job` + `ParentRef`). If a name
   clashes with an existing customer, vendor or employee, it falls back to
   `Parent - Job` or `Name (Customer)`. The report records the change.
+* The rest of this section is about `accounts` and `items`, which invoices no longer need.
 * **Item types:** Service and Other Charge become *Service*. Inventory Part and Assembly
   become *Inventory*. Non-inventory Part becomes *NonInventory*. Discount becomes
   *Service* (negative lines are kept). Group, Subtotal, Payment and Sales Tax items are
@@ -172,10 +185,7 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
   * Account numbers are kept. If QBO refuses one (account numbers turned off, or the
     number already used), the account is created without it and the report says so.
 * **Invoice numbers** are kept only if *Custom transaction numbers* is on in QBO.
-  The original number is always written to the invoice's private note.
-* **Sales tax:** QBD tax lines are dropped and QBO calculates tax from each line's
-  `TAX`/`NON` code. (The SDK extract keeps each invoice's QBD tax total in the
-  *Invoice Sales Tax* column for comparison.) Where totals differ, the report lists both the QBO and QBD totals.
+  The original number is always written to the invoice's memo.
 
 ## Known limits (plan for these)
 

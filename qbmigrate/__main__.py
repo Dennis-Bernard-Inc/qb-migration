@@ -233,11 +233,6 @@ def cmd_validate(args) -> int:
             for u in unknown:
                 print(f"  invoice customer not in customer file: {u}")
             problems += len(unknown)
-        if item_names:
-            unknown = sorted({l.item for i in invs for l in i.lines} - set(item_names))
-            for u in unknown:
-                print(f"  invoice item not in item file: {u}")
-            problems += len(unknown)
     print("OK" if not problems else f"{problems} problem(s) found")
     return 1 if problems else 0
 
@@ -318,12 +313,24 @@ def cmd_items(args) -> int:
     return _run(lambda m: m.migrate_items(recs, args.inventory_start_date))
 
 
+def _subtotal_items(path: Path) -> set[str]:
+    """Names of QBD Subtotal items, from items.csv. Their invoice lines repeat the sum of
+    the lines above them, so they are left out of the invoice total."""
+    if not path.is_file():
+        print(f"  note: no {path.name}; if invoices use Subtotal items, their lines would be "
+              "added to the total twice")
+        return set()
+    return {i.full_name for i in sources.read_items(path) if sources._norm(i.qbd_type) == "subtotal"}
+
+
 def cmd_invoices(args) -> int:
     recs, warnings = _load_invoices(_file(args.file, "invoices.csv"), args.negate_amounts)
     for w in warnings:
         print(f"  {w}")
-    print(f"Migrating {len(recs)} invoices...")
-    return _run(lambda m: m.migrate_invoices(recs, args.limit))
+    subtotals = _subtotal_items(_file(args.items, "items.csv"))
+    print(f"Migrating {len(recs)} invoices (each as one {'Migrated Line Items'!r} line for the "
+          "invoice total, with the QBD lines in the memo)...")
+    return _run(lambda m: m.migrate_invoices(recs, args.limit, subtotals))
 
 
 def cmd_finalize(args) -> int:
@@ -333,27 +340,17 @@ def cmd_finalize(args) -> int:
 
 def cmd_all(args) -> int:
     custs = sources.read_customers(_file(args.customers, "customers.csv"))
-    items = sources.read_items(_file(args.items, "items.csv"))
     invs, warnings = _load_invoices(_file(args.invoices, "invoices.csv"), args.negate_amounts)
     for w in warnings:
         print(f"  {w}")
-
-    accts_path = _file(args.accounts, "accounts.csv")
-    accts = sources.read_accounts(accts_path) if accts_path.is_file() else None
-    if accts is None:
-        print(f"  note: no {accts_path.name}; accounts the items use must already exist in QBO")
+    subtotals = _subtotal_items(_file(args.items, "items.csv"))
 
     def go(m):
-        if accts is not None:
-            print(f"Accounts used by items ({len(accts)} in accounts.csv)...")
-            m.migrate_accounts(accts, items)
         print(f"Customers ({len(custs)})...")
         m.migrate_customers(custs)
-        print(f"Items ({len(items)})...")
-        m.migrate_items(items, args.inventory_start_date)
         print(f"Invoices ({len(invs)})...")
-        m.migrate_invoices(invs)
-        print("Deactivating records that were inactive in QBD...")
+        m.migrate_invoices(invs, subtotal_items=subtotals)
+        print("Deactivating customers that were inactive in QBD...")
         m.deactivate_inactive()
     return _run(go)
 
@@ -371,22 +368,24 @@ COMMANDS = {
             "(opens a browser).",
     "check": "Show the connected company and the QuickBooks Online settings the migration "
              "relies on.",
-    "accounts": "Create the accounts that items use (or, with --all, the whole chart of "
-                "accounts) where QuickBooks Online doesn't have them yet.",
+    "accounts": "Not needed for invoices: create the accounts that items use (or, with "
+                "--all, the whole chart of accounts) where QuickBooks Online doesn't have "
+                "them yet.",
     "customers": "Migrate customers and jobs.",
-    "items": "Migrate products and services.",
-    "invoices": "Migrate invoices (run customers and items first).",
-    "finalize": "Mark customers, items and accounts that were inactive in QuickBooks "
-                "Desktop as inactive in QuickBooks Online.",
-    "all": "Run accounts, customers, items, invoices and finalize in one go.",
+    "items": "Not needed for invoices: migrate products and services.",
+    "invoices": "Migrate invoices (run customers first). Each invoice gets one 'Migrated "
+                "Line Items' line for its total, with the original lines in the memo.",
+    "finalize": "Mark customers (and any items and accounts migrated) that were inactive "
+                "in QuickBooks Desktop as inactive in QuickBooks Online.",
+    "all": "Run customers, invoices and finalize in one go.",
 }
 
 STEPS = [
     ("1. On the QuickBooks Desktop computer", ["extract"]),
     ("2. Check the extracted files", ["validate"]),
     ("3. Connect to QuickBooks Online", ["auth", "check"]),
-    ("4. Migrate, in this order", ["accounts", "customers", "items", "invoices", "finalize",
-                                   "all"]),
+    ("4. Migrate, in this order", ["customers", "invoices", "finalize", "all"]),
+    ("Optional, not used by invoices", ["accounts", "items"]),
 ]
 
 
@@ -516,20 +515,20 @@ def main() -> int:
     s.add_argument("--negate-amounts", action="store_true",
                    help="flip line amount signs (for reports that show income as negative)")
     s.add_argument("--limit", type=int, help="create at most N invoices (useful for a trial run)")
+    s.add_argument("--items", help="items file, used only to find Subtotal items "
+                                   "(default: exports\\items.csv in the application folder)")
     s.set_defaults(fn=cmd_invoices)
 
     s = command("finalize")
     s.set_defaults(fn=cmd_finalize)
 
     s = command("all")
-    s.add_argument("--accounts", help="default: exports\\accounts.csv in the application folder")
     s.add_argument("--customers", help="default: exports\\customers.csv in the application folder")
-    s.add_argument("--items", help="default: exports\\items.csv in the application folder")
+    s.add_argument("--items", help="items file, used only to find Subtotal items "
+                                   "(default: exports\\items.csv in the application folder)")
     s.add_argument("--invoices", help="default: exports\\invoices.csv in the application folder")
     s.add_argument("--negate-amounts", action="store_true",
                    help="flip invoice line amount signs (for reports that show income as negative)")
-    s.add_argument("--inventory-start-date",
-                   help="YYYY-MM-DD as-of date for inventory quantities (default: today)")
     s.set_defaults(fn=cmd_all)
 
     args = p.parse_args()
