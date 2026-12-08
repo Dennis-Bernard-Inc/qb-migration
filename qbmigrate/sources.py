@@ -94,6 +94,8 @@ INVOICE_COLUMNS = {
     "ship_date": ["shipdate"],
     "txn_id": ["qbdtxnid", "txnid"],
     "sales_tax": ["invoicesalestax", "salestaxtotal"],
+    "paid": ["paid", "ispaid"],
+    "open_balance": ["openbalance", "balanceremaining", "balancedue"],
 }
 
 # QBD item type -> QBO item type. None means "not migrated as an item".
@@ -311,6 +313,8 @@ class InvoiceRec:
     first_line: int = 0
     txn_id: str = ""
     sales_tax: Decimal = Decimal("0")   # QBD's sales tax total for the invoice
+    paid: bool = False                  # QBD marks the invoice paid
+    open_balance: Decimal | None = None  # what is still owed in QBD (None: not in the file)
 
     @property
     def key(self) -> str:
@@ -345,7 +349,9 @@ def read_invoices(path: Path, negate_amounts: bool = False) -> tuple[list[Invoic
                 due_date=date(r.get("due_date", "")), terms=r.get("terms", ""),
                 memo=r.get("memo", ""), po=r.get("po", ""),
                 ship_date=date(r.get("ship_date", "")), first_line=ln, txn_id=txn,
-                sales_tax=(money(r.get("sales_tax", "")) or Decimal("0")) * sign)
+                sales_tax=(money(r.get("sales_tax", "")) or Decimal("0")) * sign,
+                paid=_norm(r.get("paid", "")) in ("yes", "true", "y", "1", "paid"),
+                open_balance=money(r.get("open_balance", "")))
         item = r.get("item", "")
         if not item:
             # Header / A/R posting rows in a Transaction Detail report have no item.

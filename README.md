@@ -140,7 +140,14 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
   customer doesn't see (QBO's private note, up to 4,000 characters); the note to
   customer is left empty. For longer invoices the last lines are left out and the memo
   says how many. An invoice whose
-  total is negative fails, since QBO would need a credit memo. No products or services
+  total is negative fails, since QBO would need a credit memo.
+* **Paid status:** for each invoice that was paid in Desktop (*Paid* = Yes), `invoices`
+  records a payment in QBO for the invoice total, so it shows as paid, not overdue. A
+  partly paid invoice gets a payment for the total less Desktop's *Open Balance*, so the
+  same balance stays open. The extract doesn't hold Desktop's payment dates, so each
+  payment is dated with its invoice, and its memo says it was recorded by the migration.
+  Payments go to Undeposited Funds, or to `QBO_PAYMENT_DEPOSIT_ACCOUNT` if set. Invoices
+  migrated before this was added get their payments on the next `invoices` run. No products or services
   are migrated, so `accounts` and `items` aren't needed, and `all` doesn't run them.
 
 * **Customer:Job hierarchy** becomes QBO sub-customers (`Job` + `ParentRef`). If a name
@@ -190,9 +197,9 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
 
 ## Known limits (plan for these)
 
-* **Payments aren't migrated**, so every migrated invoice opens as *unpaid* in QBO.
-  Migrate open invoices only, or add payment migration (next step), or A/R and
-  customer balances will be overstated.
+* **Payments** are recorded from Desktop's paid status and open balance, not copied
+  one by one: dates, payment methods and the deposit each payment went into aren't
+  carried over.
 * Inventory quantities are set as of `--inventory-start-date` at QBD cost. This
   requires QBO Plus or Advanced with inventory tracking turned on.
 * The keys in use are **development (sandbox)** keys. Production keys come from the

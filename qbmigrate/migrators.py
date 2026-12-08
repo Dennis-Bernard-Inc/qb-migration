@@ -608,6 +608,15 @@ class Migrator:
                 if inv.get("DocNumber"):
                     existing[f"{inv['DocNumber']}|{inv['CustomerRef']['value']}"] = inv["Id"]
         item_id = None
+        # Invoices created by earlier runs that still need their QBD payment recorded.
+        unpaid_earlier = [r for r in recs if r.key in done and r.key not in self.s["payments"]
+                          and _paid_amount(r, _legacy_total(r, subtotals)) > 0]
+        if unpaid_earlier:
+            balances = {i["Id"]: Decimal(str(i.get("Balance", 0)))
+                        for i in self.c.query("SELECT * FROM Invoice")}
+            for r in unpaid_earlier:
+                self._record_payment(r, done[r.key], _legacy_total(r, subtotals),
+                                     balances.get(done[r.key]))
 
         created_n = 0
         for rec in recs:
@@ -627,9 +636,7 @@ class Migrator:
                 self._record("Invoice", key, "matched existing", done[key])
                 self.s.save()
                 continue
-            counted = [ln for ln in rec.lines if ln.item.lower() not in subtotals]
-            total = (sum((ln.amount for ln in counted), Decimal("0")) + rec.sales_tax) \
-                .quantize(Decimal("0.01"))
+            total = _legacy_total(rec, subtotals)
             if total < 0:
                 self._record("Invoice", key, "failed",
                              msg=f"total {total} is negative; QBO invoices can't be (it would "
@@ -678,6 +685,49 @@ class Migrator:
                 notes.append(f"QBO total {created.get('TotalAmt')} vs QBD {total}")
             self._record("Invoice", key, "created", created["Id"], "; ".join(notes))
             self.s.save()
+            self._record_payment(rec, created["Id"], total,
+                                 Decimal(str(created.get("Balance", created.get("TotalAmt", 0)))))
+
+    def _record_payment(self, rec: InvoiceRec, invoice_id: str, total: Decimal,
+                        balance: Decimal | None) -> None:
+        """Receive a payment in QBO for what was paid on the invoice in QBD, so a paid
+        QBD invoice shows as paid (and a partly paid one keeps only its open balance).
+        QBD's payment dates aren't in the extract, so the payment is dated with the
+        invoice date."""
+        amount = _paid_amount(rec, total)
+        if balance is not None:
+            amount = min(amount, balance)
+        if amount <= 0:
+            return
+        payload = _clean({
+            "CustomerRef": {"value": self.s["customers"][rec.customer]},
+            "TotalAmt": float(amount),
+            "TxnDate": rec.date,
+            "PrivateNote": _trim(
+                f"Recorded by the migration: QuickBooks Desktop invoice "
+                f"{'#' + rec.num if rec.num else '(no number)'} was "
+                f"{'paid' if amount >= total else 'partly paid'}. The QBD payment date isn't "
+                f"known; dated with the invoice.", 4000),
+            "Line": [{"Amount": float(amount),
+                      "LinkedTxn": [{"TxnId": invoice_id, "TxnType": "Invoice"}]}],
+        })
+        if self.cfg.payment_account:
+            acct = self.accounts().get(self.cfg.payment_account.lower())
+            if not acct:
+                self._record("Payment", rec.key, "failed", msg=f"QBO_PAYMENT_DEPOSIT_ACCOUNT "
+                             f"{self.cfg.payment_account!r} is not in QBO")
+                return
+            payload["DepositToAccountRef"] = {"value": acct["Id"]}
+        try:
+            created = self.c.create("Payment", payload)
+        except QBOError as e:
+            self._record("Payment", rec.key, "failed", msg=e.summary())
+            return
+        self.s["payments"][rec.key] = created["Id"]
+        self._record("Payment", rec.key, "created", created["Id"],
+                     f"{amount} applied to invoice {invoice_id}"
+                     + ("" if amount >= total else f"; open balance {total - amount}"))
+        self.s.save()
 
     # --- finalize ---------------------------------------------------------------
     def deactivate_inactive(self) -> None:
@@ -704,6 +754,25 @@ class Migrator:
 
 def _is_active(fields: dict) -> bool:
     return _norm(fields.get("active", "")) not in ("inactive", "no", "false", "0", "n")
+
+
+def _legacy_total(rec: InvoiceRec, subtotals: set[str]) -> Decimal:
+    """Invoice total: QBD lines (without Subtotal lines) plus QBD sales tax."""
+    counted = [ln for ln in rec.lines if ln.item.lower() not in subtotals]
+    return (sum((ln.amount for ln in counted), Decimal("0")) + rec.sales_tax) \
+        .quantize(Decimal("0.01"))
+
+
+def _paid_amount(rec: InvoiceRec, total: Decimal) -> Decimal:
+    """How much of the invoice was paid in QBD: all of it if QBD marks it paid, else
+    the total less QBD's open balance."""
+    if total <= 0:
+        return Decimal("0")
+    if rec.paid:
+        return total
+    if rec.open_balance is None:
+        return Decimal("0")
+    return max(Decimal("0"), min(total, total - rec.open_balance)).quantize(Decimal("0.01"))
 
 
 def _amount(d: Decimal | None) -> str:
