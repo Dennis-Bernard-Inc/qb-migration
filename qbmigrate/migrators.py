@@ -645,7 +645,7 @@ class Migrator:
             header = (f"Migrated from QuickBooks Desktop invoice #{rec.num}" if rec.num
                       else "Migrated from QuickBooks Desktop invoice (no number in QBD)")
             details = _invoice_details(rec, subtotals)
-            memo, private = _memo_texts(header, rec, details)
+            private = _memo_text(header, rec, details)
             payload = _clean({
                 "CustomerRef": {"value": cust_id},
                 "Line": [{
@@ -660,7 +660,7 @@ class Migrator:
                 "DueDate": rec.due_date,
                 "ShipDate": rec.ship_date,
                 "DocNumber": _trim(rec.num, 21) if custom_numbers else None,
-                "CustomerMemo": {"value": memo},
+                # Statement memo only (hidden from the customer), not the note to customer.
                 "PrivateNote": private,
             })
             term = self.term_id(rec.terms)
@@ -729,23 +729,23 @@ def _invoice_details(rec: InvoiceRec, subtotals: set[str]) -> list[str]:
     return out
 
 
-def _memo_texts(header: str, rec: InvoiceRec, details: list[str]) -> tuple[str, str]:
-    """(message on invoice, up to 1000 characters; statement memo, up to 4000)."""
+def _memo_text(header: str, rec: InvoiceRec, details: list[str]) -> str:
+    """The statement memo (QBO's private note, up to 4000 characters)."""
     extra = []
     if rec.po:
         extra.append(f"P.O. #{rec.po}")
     if rec.memo:
         extra.append(f"Memo: {rec.memo}")
 
-    def fit(limit: int, more_note: str) -> str:
+    def fit(limit: int) -> str:
         head = [header] + extra
         lines = list(details)
         while True:
             dropped = len(details) - len(lines)
-            tail = [f"... {dropped} more line(s){more_note}"] if dropped else []
+            tail = [f"... {dropped} more line(s)"] if dropped else []
             text = "\n".join(head + lines + tail)
             if len(text) <= limit or not lines:
                 return text[:limit]
             lines.pop()
 
-    return fit(1000, "; see the statement memo"), fit(4000, "")
+    return fit(4000)

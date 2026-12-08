@@ -136,9 +136,10 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
   leaving out Subtotal lines, which only repeat the lines above them (Subtotal items are
   found in `items.csv`). The line is marked non-taxable, so QBO adds no tax of its own.
   The Desktop lines (item, description, quantity, rate, amount), sales tax, P.O. number,
-  memo and invoice number go in the invoice's memo: the *message on invoice* holds up to
-  1,000 characters, and the *statement memo* (private note) up to 4,000; for longer
-  invoices the last lines are left out and the memo says how many. An invoice whose
+  memo and invoice number go only in the invoice's *memo on statement*, which the
+  customer doesn't see (QBO's private note, up to 4,000 characters); the note to
+  customer is left empty. For longer invoices the last lines are left out and the memo
+  says how many. An invoice whose
   total is negative fails, since QBO would need a credit memo. No products or services
   are migrated, so `accounts` and `items` aren't needed, and `all` doesn't run them.
 
