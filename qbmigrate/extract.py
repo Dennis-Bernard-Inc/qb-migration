@@ -33,13 +33,13 @@ CUSTOMER_HEADERS = [
 ITEM_HEADERS = [
     "Active Status", "Type", "Item", "Description", "Sales Tax Code", "Account",
     "Purchase Description", "Quantity On Hand", "Cost",
-    "Price", "MPN", "Date Created", "Last Modified", "QBD ListID",
+    "Price", "SKU", "Date Created", "Last Modified", "QBD ListID",
 ]
 # No COGS or asset account columns: inventory items use the QBO_EXPENSE_ACCOUNT and
 # QBO_ASSET_ACCOUNT defaults. (items.csv files that do have those columns still work.)
 
 INVOICE_HEADERS = [
-    "Type", "Date", "Num", "Name", "Memo", "Item", "Item Description", "Qty", "Sales Price",
+    "Type", "Date", "Num", "Name", "Memo", "Item", "SKU", "Item Description", "Qty", "Sales Price",
     "Amount", "Sales Tax Code", "Due Date", "Terms", "P.O. #", "Ship Date",
     "Paid", "Open Balance", "Invoice Sales Tax", "QBD TxnID",
 ]
@@ -186,7 +186,7 @@ def item_row(i: ET.Element) -> dict:
         "Type": kind,
         "Item": t(i, "FullName") or t(i, "Name"),
         "Sales Tax Code": ref(i, "SalesTaxCodeRef"),
-        "MPN": t(i, "ManufacturerPartNumber"),
+        "SKU": t(i, "ManufacturerPartNumber"),   # QBD's Manufacturer's Part Number
         "Date Created": stamp(i, "TimeCreated"),
         "Last Modified": stamp(i, "TimeModified"),
         "QBD ListID": t(i, "ListID"),
@@ -214,7 +214,8 @@ def item_row(i: ET.Element) -> dict:
     return row
 
 
-def invoice_rows(inv: ET.Element) -> list[dict]:
+def invoice_rows(inv: ET.Element, skus: dict[str, str] | None = None) -> list[dict]:
+    """`skus`: item full name -> SKU (Manufacturer's Part Number), for the SKU column."""
     head = {
         "Type": "Invoice",
         "Date": t(inv, "TxnDate"),
@@ -243,7 +244,8 @@ def invoice_rows(inv: ET.Element) -> list[dict]:
         if not item:              # description-only line
             continue
         pct = t(ln, "RatePercent")
-        rows.append({**head, "Item": item, "Item Description": t(ln, "Desc"),
+        rows.append({**head, "Item": item, "SKU": (skus or {}).get(item, ""),
+                     "Item Description": t(ln, "Desc"),
                      "Qty": t(ln, "Quantity"), "Sales Price": f"{pct}%" if pct else t(ln, "Rate"),
                      "Amount": t(ln, "Amount"), "Sales Tax Code": ref(ln, "SalesTaxCodeRef")})
     return rows
@@ -372,9 +374,18 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
 
     progress(f"Reading items ({items.describe('created')})...")
 
+    skus: dict[str, str] = {}   # every item seen, for the invoices' SKU column
+
+    def is_item(e: ET.Element) -> bool:
+        if not (e.tag.startswith("Item") and e.tag.endswith("Ret")):
+            return False
+        sku = t(e, "ManufacturerPartNumber")
+        if sku:
+            skus[t(e, "FullName") or t(e, "Name")] = sku
+        return True
+
     def item_rows():
-        for i in _list_records(qb, "ItemQuery",
-                               lambda e: e.tag.startswith("Item") and e.tag.endswith("Ret"), items):
+        for i in _list_records(qb, "ItemQuery", is_item, items):
             row = item_row(i)
             if items_overwrite_date:
                 row["Date Created"] = items_overwrite_date
@@ -400,7 +411,7 @@ def extract(qb: QuickBooksDesktop, out_dir: Path, customers: Filter | None = Non
             res.invoices += 1
             if not t(inv, "RefNumber"):
                 res.invoices_without_number += 1
-            r = invoice_rows(inv)
+            r = invoice_rows(inv, skus)
             if not r:
                 res.invoices_without_lines += 1
             if check_refs:

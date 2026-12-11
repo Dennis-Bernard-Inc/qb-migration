@@ -84,12 +84,15 @@ What's extracted:
   description, parent, special account type, balance, dates and ListID.
 * **Customers and jobs**, active and inactive, as `Customer:Job` full names, with
   contacts, addresses, terms, notes and balances.
-* **Items** of every type, with income accounts, prices, costs and quantity on hand.
+* **Items** of every type, with income accounts, prices, costs, quantity on hand and
+  **SKU** (Desktop's *Manufacturer's Part Number*; this column used to be called *MPN*).
   There are no COGS or asset account columns: inventory items get the
   `QBO_EXPENSE_ACCOUNT` and `QBO_ASSET_ACCOUNT` accounts in QBO. An `items.csv` that has
   `COGS Account` / `Asset Account` columns (for example an older extract or a manual
   export) is still read and used.
-* **Invoices** with their lines. Group items are expanded into their member lines,
+* **Invoices** with their lines; each line's **SKU** column holds the item's
+  Manufacturer's Part Number (blank for items without one, and possibly for items left
+  out by `--items-limit`). Group items are expanded into their member lines,
   and description-only lines are left out. Each row carries QuickBooks' transaction ID,
   so invoices without an invoice number still migrate (QBO assigns the number).
 
