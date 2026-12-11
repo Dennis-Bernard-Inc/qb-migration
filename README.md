@@ -135,8 +135,13 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
   **Incompatible Migrated Item**, whose income account is **Legacy Migrated Data** (an
   Income account). Both are created the first time `invoices` runs; set
   `QBO_LEGACY_ITEM` / `QBO_LEGACY_ACCOUNT` in `.env` to use other names. Each Desktop line
-  becomes one line on that item, with the Desktop item name as its description and the
-  line's quantity, rate and amount. Desktop's sales tax (*Invoice Sales Tax*) becomes one
+  becomes one line with the Desktop item name as its description and the line's
+  quantity, rate and amount. If the line has a **SKU** (the *SKU* column of
+  `invoices.csv`) and an active QBO product or service has the same SKU (case and outer
+  spaces ignored), the line uses that product; otherwise it uses the stand-in item. If a
+  matched product is an inventory item whose start date is after the invoice date, QBO
+  rejects the invoice (error 6270), so it is sent again with those lines on the stand-in
+  item. The report notes how many lines matched by SKU and which SKUs had no product. Desktop's sales tax (*Invoice Sales Tax*) becomes one
   more line, "Sales tax". Subtotal lines are left out, since they only repeat the lines
   above them (Subtotal items are found in `items.csv`). All lines are non-taxable, so QBO
   adds no tax of its own and the total matches Desktop's. The Desktop lines (item,

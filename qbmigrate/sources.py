@@ -95,6 +95,7 @@ INVOICE_COLUMNS = {
     "txn_id": ["qbdtxnid", "txnid"],
     "sales_tax": ["invoicesalestax", "salestaxtotal"],
     "paid": ["paid", "ispaid"],
+    "sku": ["sku", "mpn", "manufacturerspartnumber"],
     "open_balance": ["openbalance", "balanceremaining", "balancedue"],
 }
 
@@ -297,6 +298,7 @@ class InvoiceLine:
     tax_code: str
     line: int
     rate_text: str = ""       # the rate as written in the file, e.g. "12.50" or "10%"
+    sku: str = ""             # the item's SKU (QBD Manufacturer's Part Number), if any
 
 
 @dataclass
@@ -369,7 +371,8 @@ def read_invoices(path: Path, negate_amounts: bool = False) -> tuple[list[Invoic
         inv.lines.append(InvoiceLine(
             item=item, description=r.get("description", ""),
             qty=None if qty is None else abs(qty), rate=rate, amount=amount * sign,
-            tax_code=r.get("tax_code", ""), line=ln, rate_text=rate_raw.strip()))
+            tax_code=r.get("tax_code", ""), line=ln, rate_text=rate_raw.strip(),
+            sku=r.get("sku", "").strip()))
     result = []
     for inv in invoices.values():
         if not inv.lines:

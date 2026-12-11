@@ -542,7 +542,6 @@ class Migrator:
                                                             self.cfg.expense_account, "expense")
         return payload
 
-    # --- invoices -------------------------------------------------------------
     # --- legacy item -----------------------------------------------------------
     def legacy_item_id(self) -> str:
         """The QBO item every invoice line uses: a Service item (QBO_LEGACY_ITEM, default
@@ -587,6 +586,59 @@ class Migrator:
         return self._legacy_item
 
     # --- invoices -------------------------------------------------------------
+    def items_by_sku(self) -> dict[str, list[dict]]:
+        """Active QBO products and services by SKU (case and outer spaces ignored)."""
+        if getattr(self, "_by_sku", None) is None:
+            self._by_sku = {}
+            for item in self.c.query("SELECT * FROM Item WHERE Active = true"):
+                sku = (item.get("Sku") or "").strip().lower()
+                if sku and item.get("Type") not in ("Group", "Category"):
+                    self._by_sku.setdefault(sku, []).append(item)
+        return self._by_sku
+
+    def _invoice_lines(self, rec: InvoiceRec, subtotals: set[str], stand_in: str,
+                       notes: list[str], inventory: bool = True) -> list[dict]:
+        """One QBO line per QBD line (Subtotal lines left out, since they repeat the lines
+        above them), described by the QBD item name, plus a line for QBD's sales tax.
+        A line whose SKU matches an active QBO product uses that product; any other line
+        uses the stand-in item. With inventory=False, inventory products aren't used.
+        Lines are non-taxable: QBD's tax is its own line, so QBO adds none."""
+        def line(desc: str, amount: Decimal, item_id: str, qty=None, rate=None) -> dict:
+            detail: dict = {"ItemRef": {"value": item_id}, "TaxCodeRef": {"value": "NON"}}
+            if qty is not None and rate is not None and qty != 0 and \
+                    (qty * rate).quantize(Decimal("0.01")) == amount:
+                detail.update({"Qty": float(qty), "UnitPrice": float(rate)})
+            return {"Amount": float(amount), "DetailType": "SalesItemLineDetail",
+                    "Description": _trim(desc, 4000), "SalesItemLineDetail": detail}
+
+        out, matched, unmatched, ambiguous = [], 0, set(), set()
+        for ln in rec.lines:
+            if ln.item.lower() in subtotals:
+                continue
+            item_id = stand_in
+            if ln.sku:
+                all_found = self.items_by_sku().get(ln.sku.lower(), [])
+                found = [i for i in all_found if inventory or i.get("Type") != "Inventory"]
+                if found:
+                    item_id = found[0]["Id"]
+                    matched += 1
+                    if len(found) > 1:
+                        ambiguous.add(ln.sku)
+                elif not all_found:
+                    unmatched.add(ln.sku)
+            out.append(line(ln.item, ln.amount, item_id, ln.qty, ln.rate))
+        if rec.sales_tax:
+            out.append(line("Sales tax", rec.sales_tax, stand_in))
+        if matched:
+            notes.append(f"{matched} line(s) matched to QBO products by SKU")
+        if unmatched:
+            notes.append("no active QBO product with SKU " + ", ".join(sorted(unmatched))
+                         + "; stand-in item used")
+        if ambiguous:
+            notes.append("several QBO products share SKU " + ", ".join(sorted(ambiguous))
+                         + "; the first was used")
+        return out
+
     def migrate_invoices(self, recs: list[InvoiceRec], limit: int | None = None,
                          subtotal_items: set[str] | None = None) -> None:
         """Create each invoice with one line on the legacy item for the invoice total
@@ -653,9 +705,10 @@ class Migrator:
                       else "Migrated from QuickBooks Desktop invoice (no number in QBD)")
             details = _invoice_details(rec, subtotals)
             private = _memo_text(header, rec, details)
+            sku_notes: list[str] = []
             payload = _clean({
                 "CustomerRef": {"value": cust_id},
-                "Line": _legacy_lines(rec, subtotals, item_id),
+                "Line": self._invoice_lines(rec, subtotals, item_id, sku_notes),
                 "TxnDate": rec.date,
                 "DueDate": rec.due_date,
                 "ShipDate": rec.ship_date,
@@ -667,13 +720,25 @@ class Migrator:
             if term:
                 payload["SalesTermRef"] = {"value": term}
             try:
-                created = self.c.create("Invoice", payload)
+                try:
+                    created = self.c.create("Invoice", payload)
+                except QBOError as e:
+                    if "6270" not in e.codes:
+                        raise
+                    # An inventory product matched by SKU starts after the invoice date:
+                    # put those lines on the stand-in item instead.
+                    sku_notes = []
+                    payload["Line"] = self._invoice_lines(rec, subtotals, item_id,
+                                                          sku_notes, inventory=False)
+                    sku_notes.append("inventory products matched by SKU start after the "
+                                     "invoice date, so their lines use the stand-in item")
+                    created = self.c.create("Invoice", payload)
             except QBOError as e:
                 self._record("Invoice", key, "failed", msg=e.summary())
                 continue
             done[key] = created["Id"]
             created_n += 1
-            notes = [f"{len(rec.lines)} QBD line(s) in the memo"]
+            notes = [f"{len(rec.lines)} QBD line(s) in the memo"] + sku_notes
             if Decimal(str(created.get("TotalAmt", 0))) != total:
                 notes.append(f"QBO total {created.get('TotalAmt')} vs QBD {total}")
             self._record("Invoice", key, "created", created["Id"], "; ".join(notes))
@@ -747,25 +812,6 @@ class Migrator:
 
 def _is_active(fields: dict) -> bool:
     return _norm(fields.get("active", "")) not in ("inactive", "no", "false", "0", "n")
-
-
-def _legacy_lines(rec: InvoiceRec, subtotals: set[str], item_id: str) -> list[dict]:
-    """One QBO line on the stand-in item per QBD line (Subtotal lines left out, since they
-    repeat the lines above them), described by the QBD item name, plus a line for QBD's
-    sales tax. Lines are non-taxable: QBD's tax is its own line, so QBO adds none."""
-    def line(desc: str, amount: Decimal, qty=None, rate=None) -> dict:
-        detail: dict = {"ItemRef": {"value": item_id}, "TaxCodeRef": {"value": "NON"}}
-        if qty is not None and rate is not None and qty != 0 and \
-                (qty * rate).quantize(Decimal("0.01")) == amount:
-            detail.update({"Qty": float(qty), "UnitPrice": float(rate)})
-        return {"Amount": float(amount), "DetailType": "SalesItemLineDetail",
-                "Description": _trim(desc, 4000), "SalesItemLineDetail": detail}
-
-    out = [line(ln.item, ln.amount, ln.qty, ln.rate)
-           for ln in rec.lines if ln.item.lower() not in subtotals]
-    if rec.sales_tax:
-        out.append(line("Sales tax", rec.sales_tax))
-    return out
 
 
 def _legacy_total(rec: InvoiceRec, subtotals: set[str]) -> Decimal:
