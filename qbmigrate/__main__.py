@@ -329,7 +329,7 @@ def cmd_invoices(args) -> int:
         print(f"  {w}")
     subtotals = _subtotal_items(_file(args.items, "items.csv"))
     print(f"Migrating {len(recs)} invoices (lines use the QBO product with the same SKU, or "
-          "else the stand-in item; details in the statement memo)...")
+          "else the stand-in item)...")
     return _run(lambda m: m.migrate_invoices(recs, args.limit, subtotals))
 
 
@@ -375,8 +375,7 @@ COMMANDS = {
     "items": "Not needed for invoices: migrate products and services.",
     "invoices": "Migrate invoices (run customers first). Each Desktop line uses the QBO "
                 "product with the same SKU, or else the 'Incompatible Migrated Item' item, "
-                "described by its Desktop item name; the full details go in the statement "
-                "memo.",
+                "described by its Desktop item name.",
     "finalize": "Mark customers (and any items and accounts migrated) that were inactive "
                 "in QuickBooks Desktop as inactive in QuickBooks Online.",
     "all": "Run customers, invoices and finalize in one go.",

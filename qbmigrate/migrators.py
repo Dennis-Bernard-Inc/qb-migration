@@ -703,8 +703,7 @@ class Migrator:
                     return
             header = (f"Migrated from QuickBooks Desktop invoice #{rec.num}" if rec.num
                       else "Migrated from QuickBooks Desktop invoice (no number in QBD)")
-            details = _invoice_details(rec, subtotals)
-            private = _memo_text(header, rec, details)
+            private = _memo_text(header, rec)
             sku_notes: list[str] = []
             payload = _clean({
                 "CustomerRef": {"value": cust_id},
@@ -738,7 +737,7 @@ class Migrator:
                 continue
             done[key] = created["Id"]
             created_n += 1
-            notes = [f"{len(rec.lines)} QBD line(s) in the memo"] + sku_notes
+            notes = [f"{len(rec.lines)} QBD line(s)"] + sku_notes
             if Decimal(str(created.get("TotalAmt", 0))) != total:
                 notes.append(f"QBO total {created.get('TotalAmt')} vs QBD {total}")
             self._record("Invoice", key, "created", created["Id"], "; ".join(notes))
@@ -833,46 +832,12 @@ def _paid_amount(rec: InvoiceRec, total: Decimal) -> Decimal:
     return max(Decimal("0"), min(total, total - rec.open_balance)).quantize(Decimal("0.01"))
 
 
-def _amount(d: Decimal | None) -> str:
-    return "" if d is None else f"{d:,.2f}"
-
-
-def _invoice_details(rec: InvoiceRec, subtotals: set[str]) -> list[str]:
-    """One text line per QBD invoice line, then sales tax and total."""
-    out = []
-    for ln in rec.lines:
-        parts = [ln.item]
-        if ln.description and ln.description.strip() != ln.item:
-            parts.append(" ".join(ln.description.split()))
-        if ln.qty is not None:
-            qty = f"{ln.qty.normalize():f}"
-            parts.append(f"{qty} @ {ln.rate_text}" if ln.rate_text else f"qty {qty}")
-        elif ln.rate_text:
-            parts.append(f"@ {ln.rate_text}")
-        sub = " (subtotal, not added)" if ln.item.lower() in subtotals else ""
-        out.append(" - ".join(parts) + f" = {_amount(ln.amount)}{sub}")
-    if rec.sales_tax:
-        out.append(f"Sales tax = {_amount(rec.sales_tax)}")
-    return out
-
-
-def _memo_text(header: str, rec: InvoiceRec, details: list[str]) -> str:
-    """The statement memo (QBO's private note, up to 4000 characters)."""
-    extra = []
+def _memo_text(header: str, rec: InvoiceRec) -> str:
+    """The statement memo (QBO's private note): the QBD invoice number, P.O. number and
+    memo. The line details are on the invoice lines themselves."""
+    parts = [header]
     if rec.po:
-        extra.append(f"P.O. #{rec.po}")
+        parts.append(f"P.O. #{rec.po}")
     if rec.memo:
-        extra.append(f"Memo: {rec.memo}")
-
-    def fit(limit: int) -> str:
-        head = [header] + extra
-        lines = list(details)
-        while True:
-            dropped = len(details) - len(lines)
-            tail = [f"... {dropped} more line(s)"] if dropped else []
-            text = "\n".join(head + lines + tail)
-            if len(text) <= limit or not lines:
-                return text[:limit]
-            lines.pop()
-
-    return fit(4000)
+        parts.append(f"Memo: {rec.memo}")
+    return "\n".join(parts)[:4000]

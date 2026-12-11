@@ -144,11 +144,9 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
   item. The report notes how many lines matched by SKU and which SKUs had no product. Desktop's sales tax (*Invoice Sales Tax*) becomes one
   more line, "Sales tax". Subtotal lines are left out, since they only repeat the lines
   above them (Subtotal items are found in `items.csv`). All lines are non-taxable, so QBO
-  adds no tax of its own and the total matches Desktop's. The Desktop lines (item,
-  description, quantity, rate, amount), sales tax, P.O. number, memo and invoice number
-  also go in the invoice's *memo on statement*, which the customer doesn't see (QBO's
-  private note, up to 4,000 characters); the note to customer is left empty. For longer
-  invoices the last lines are left out of the memo and it says how many. An invoice whose
+  adds no tax of its own and the total matches Desktop's. The invoice's *memo on
+  statement*, which the customer doesn't see, holds only the Desktop invoice number,
+  P.O. number and Desktop memo; the note to customer is left empty. An invoice whose
   total is negative fails, since QBO would need a credit memo. No products or services
   are migrated, so `accounts` and `items` aren't needed, and `all` doesn't run them.
 * **Paid status:** for each invoice that was paid in Desktop (*Paid* = Yes), `invoices`
