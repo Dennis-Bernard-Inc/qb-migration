@@ -46,7 +46,7 @@ class Config:
     asset_account: str
     item_name_separator: str
     legacy_account: str = "Legacy Migrated Data"
-    legacy_item: str = "Migrated Line Items"
+    legacy_item: str = "Incompatible Migrated Item"
     payment_account: str = ""
 
     @property
@@ -71,7 +71,7 @@ class Config:
             asset_account=os.environ.get("QBO_ASSET_ACCOUNT", "Inventory Asset"),
             item_name_separator=os.environ.get("QBO_ITEM_NAME_SEPARATOR", " - "),
             legacy_account=os.environ.get("QBO_LEGACY_ACCOUNT", "Legacy Migrated Data"),
-            legacy_item=os.environ.get("QBO_LEGACY_ITEM", "Migrated Line Items"),
+            legacy_item=os.environ.get("QBO_LEGACY_ITEM", "Incompatible Migrated Item"),
             payment_account=os.environ.get("QBO_PAYMENT_DEPOSIT_ACCOUNT", ""),
         )
         if require_credentials:

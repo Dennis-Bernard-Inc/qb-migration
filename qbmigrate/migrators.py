@@ -546,7 +546,7 @@ class Migrator:
     # --- legacy item -----------------------------------------------------------
     def legacy_item_id(self) -> str:
         """The QBO item every invoice line uses: a Service item (QBO_LEGACY_ITEM, default
-        "Migrated Line Items") on an Income account (QBO_LEGACY_ACCOUNT, default "Legacy
+        "Incompatible Migrated Item") on an Income account (QBO_LEGACY_ACCOUNT, default "Legacy
         Migrated Data"). Both are created if missing; an inactive item is reactivated."""
         if getattr(self, "_legacy_item", None):
             return self._legacy_item
@@ -577,8 +577,8 @@ class Migrator:
         else:
             item = self.c.create("Item", {
                 "Name": item_name[:100], "Type": "Service", "Taxable": False,
-                "Description": "Line items of an invoice migrated from QuickBooks Desktop; "
-                               "the original lines are in the invoice's memo.",
+                "Description": "Stands in for QuickBooks Desktop items on migrated invoices; "
+                               "each line's description is the Desktop item name.",
                 "IncomeAccountRef": {"value": acct["Id"]},
             })
             self._record("Item", item_name, "created", item["Id"],
@@ -655,14 +655,7 @@ class Migrator:
             private = _memo_text(header, rec, details)
             payload = _clean({
                 "CustomerRef": {"value": cust_id},
-                "Line": [{
-                    "Amount": float(total),
-                    "DetailType": "SalesItemLineDetail",
-                    "Description": _trim(header, 4000),
-                    # Not taxable: the QBD sales tax is already in the amount.
-                    "SalesItemLineDetail": {"ItemRef": {"value": item_id},
-                                            "TaxCodeRef": {"value": "NON"}},
-                }],
+                "Line": _legacy_lines(rec, subtotals, item_id),
                 "TxnDate": rec.date,
                 "DueDate": rec.due_date,
                 "ShipDate": rec.ship_date,
@@ -754,6 +747,25 @@ class Migrator:
 
 def _is_active(fields: dict) -> bool:
     return _norm(fields.get("active", "")) not in ("inactive", "no", "false", "0", "n")
+
+
+def _legacy_lines(rec: InvoiceRec, subtotals: set[str], item_id: str) -> list[dict]:
+    """One QBO line on the stand-in item per QBD line (Subtotal lines left out, since they
+    repeat the lines above them), described by the QBD item name, plus a line for QBD's
+    sales tax. Lines are non-taxable: QBD's tax is its own line, so QBO adds none."""
+    def line(desc: str, amount: Decimal, qty=None, rate=None) -> dict:
+        detail: dict = {"ItemRef": {"value": item_id}, "TaxCodeRef": {"value": "NON"}}
+        if qty is not None and rate is not None and qty != 0 and \
+                (qty * rate).quantize(Decimal("0.01")) == amount:
+            detail.update({"Qty": float(qty), "UnitPrice": float(rate)})
+        return {"Amount": float(amount), "DetailType": "SalesItemLineDetail",
+                "Description": _trim(desc, 4000), "SalesItemLineDetail": detail}
+
+    out = [line(ln.item, ln.amount, ln.qty, ln.rate)
+           for ln in rec.lines if ln.item.lower() not in subtotals]
+    if rec.sales_tax:
+        out.append(line("Sales tax", rec.sales_tax))
+    return out
 
 
 def _legacy_total(rec: InvoiceRec, subtotals: set[str]) -> Decimal:

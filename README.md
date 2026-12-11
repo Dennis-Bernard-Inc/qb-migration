@@ -131,19 +131,21 @@ duplicated. Every action is written to `migration_state/<realmId>/report.csv`.
 
 ## How Desktop data maps to Online
 
-* **Invoices** don't use Desktop's products. Each invoice gets a single line on one
-  Service item, **Migrated Line Items**, whose income account is **Legacy Migrated Data**
-  (an Income account). Both are created the first time `invoices` runs; set
-  `QBO_LEGACY_ITEM` / `QBO_LEGACY_ACCOUNT` in `.env` to use other names. The line's amount
-  is the invoice total: the Desktop lines plus Desktop's sales tax (*Invoice Sales Tax*),
-  leaving out Subtotal lines, which only repeat the lines above them (Subtotal items are
-  found in `items.csv`). The line is marked non-taxable, so QBO adds no tax of its own.
-  The Desktop lines (item, description, quantity, rate, amount), sales tax, P.O. number,
-  memo and invoice number go only in the invoice's *memo on statement*, which the
-  customer doesn't see (QBO's private note, up to 4,000 characters); the note to
-  customer is left empty. For longer invoices the last lines are left out and the memo
-  says how many. An invoice whose
-  total is negative fails, since QBO would need a credit memo.
+* **Invoices** don't use Desktop's products. Every invoice line uses one Service item,
+  **Incompatible Migrated Item**, whose income account is **Legacy Migrated Data** (an
+  Income account). Both are created the first time `invoices` runs; set
+  `QBO_LEGACY_ITEM` / `QBO_LEGACY_ACCOUNT` in `.env` to use other names. Each Desktop line
+  becomes one line on that item, with the Desktop item name as its description and the
+  line's quantity, rate and amount. Desktop's sales tax (*Invoice Sales Tax*) becomes one
+  more line, "Sales tax". Subtotal lines are left out, since they only repeat the lines
+  above them (Subtotal items are found in `items.csv`). All lines are non-taxable, so QBO
+  adds no tax of its own and the total matches Desktop's. The Desktop lines (item,
+  description, quantity, rate, amount), sales tax, P.O. number, memo and invoice number
+  also go in the invoice's *memo on statement*, which the customer doesn't see (QBO's
+  private note, up to 4,000 characters); the note to customer is left empty. For longer
+  invoices the last lines are left out of the memo and it says how many. An invoice whose
+  total is negative fails, since QBO would need a credit memo. No products or services
+  are migrated, so `accounts` and `items` aren't needed, and `all` doesn't run them.
 * **Paid status:** for each invoice that was paid in Desktop (*Paid* = Yes), `invoices`
   records a payment in QBO for the invoice total, so it shows as paid, not overdue. A
   partly paid invoice gets a payment for the total less Desktop's *Open Balance*, so the
