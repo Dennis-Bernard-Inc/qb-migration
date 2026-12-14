@@ -26,7 +26,7 @@ CUSTOMER_HEADERS = [
     "Bill to City", "Bill to State", "Bill to Zip", "Bill to Country",
     "Ship to 1", "Ship to 2", "Ship to 3", "Ship to 4", "Ship to 5",
     "Ship to City", "Ship to State", "Ship to Zip", "Ship to Country",
-    "Terms", "Sales Tax Code", "Resale Num", "Account No.", "Customer Type", "Note",
+    "Terms", "Sales Tax Code", "Resale Num", "Account No.", "Customer Type", "Rep", "Note",
     "Balance", "Balance Total", "Date Created", "Last Modified", "QBD ListID",
 ]
 
@@ -149,6 +149,8 @@ def customer_row(c: ET.Element) -> dict:
         "Resale Num": t(c, "ResaleNumber"),
         "Account No.": t(c, "AccountNumber"),
         "Customer Type": ref(c, "CustomerTypeRef"),
+        # The sales rep's initials, as QuickBooks Desktop shows them.
+        "Rep": ref(c, "SalesRepRef"),
         "Note": t(c, "Notes"),
         "Balance": t(c, "Balance"),
         "Balance Total": t(c, "TotalBalance"),

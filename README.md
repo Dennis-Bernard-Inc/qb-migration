@@ -83,7 +83,8 @@ What's extracted:
   Columns: active status, full name (`Parent:Sub-account`), type, account number,
   description, parent, special account type, balance, dates and ListID.
 * **Customers and jobs**, active and inactive, as `Customer:Job` full names, with
-  contacts, addresses, terms, notes and balances.
+  contacts, addresses, terms, sales rep (**Rep**, the rep's initials), notes and
+  balances.
 * **Items** of every type, with income accounts, prices, costs, quantity on hand and
   **SKU** (Desktop's *Manufacturer's Part Number*; this column used to be called *MPN*).
   There are no COGS or asset account columns: inventory items get the
